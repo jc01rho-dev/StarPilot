@@ -3,6 +3,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.gm.interface import CarInterface
+from opendbc.car.interfaces import SPEED_CORRECTION
 from opendbc.car.gm.values import CAR, DBC, ORDINARY_CAMERA_CAR, ORDINARY_CAMERA_ALPHA_CAR, is_ordinary_camera_profile
 
 
@@ -57,7 +58,7 @@ class TestOrdinaryCamera(unittest.TestCase):
         feed(ci, packer, now, speed=50)
         for tick in range(1, 130):
           out, _ = feed(ci, packer, now + tick * 10_000_000, speed=speed, wheel_directions=directions, gear=gear, counter=tick % 4)
-        self.assertAlmostEqual(out.vEgoRaw * 3.6, expected, delta=.04)
+        self.assertAlmostEqual(out.vEgoRaw * 3.6, expected * SPEED_CORRECTION, delta=.04)
 
   def test_final_modes_do_not_require_removed_camera_after_lazy_reads(self):
     from opendbc.car.gm.startup_preferences import prepare_disable_longitudinal
