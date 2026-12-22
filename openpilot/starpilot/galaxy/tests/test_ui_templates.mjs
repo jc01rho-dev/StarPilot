@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdir } from 'node:fs/promises'
 import { compile } from '../web/vendor/vue/vue.esm-browser.js'
+import { compile as compileRuntime } from '../web/vendor/vue/vue.esm-browser.js?runtime-check'
 
 // Compile every exported component, including lazily loaded pages and nested primitives.
 globalThis.location = { hash: '#/' }
@@ -11,6 +12,7 @@ function check(component, label) {
   if (!component || typeof component !== 'object' || visited.has(component)) return
   visited.add(component)
   if (component.template) {
+    assert.doesNotThrow(() => compileRuntime(component.template, { decodeEntities: value => value.replaceAll('&amp;', '&') }), label)
     const errors = []
     compile(component.template, { decodeEntities: value => value.replaceAll('&amp;', '&'), onError: error => errors.push(error.message) })
     assert.deepEqual(errors, [], label)

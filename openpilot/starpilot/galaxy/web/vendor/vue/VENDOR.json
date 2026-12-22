@@ -1,0 +1,10 @@
+{
+  "name": "vue",
+  "version": "3.4.38",
+  "build": "production",
+  "upstream_repository": "https://github.com/StarPilotHQ/StarPilot",
+  "upstream_commit": "fe2b7d289c14d2c12674b3ad40e96f9506caea0e",
+  "upstream_path": "openpilot/starpilot/galaxy/web/vendor/vue/vue.esm-browser.js",
+  "upstream_blob": "a7cb0a183a2cc7f7bb1926010e5d8832fc085691",
+  "sha256": "c6cae9e178887adc3006f7ed7c9adf0a582eddeb918e8b8e7a50f0e15c025a1c"
+}
