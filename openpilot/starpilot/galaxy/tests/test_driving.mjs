@@ -21,7 +21,7 @@ assert.match(app, /<DrivingPage[^>]* v-else-if="route\.path === '\/driving'"/)
 assert(app.includes("<FlmPage v-else-if=\"['/tuning', '/tuning/flm', '/tuning/plots'].includes(route.path)\""))
 assert(app.includes(':initial-view="route.path === \'/tuning/plots\' ? \'plots\' : \'overview\'"'))
 
-for (const page of ["aol", "conditional", "curve", "slc", "torque", "profiles", "traffic"]) {
+for (const page of ["aol", "lane", "lane_change", "conditional", "curve", "slc", "torque", "profiles", "traffic"]) {
   const requests = []
   const feed = new SettingsFeed({ publish: () => {}, fetcher: (url) => {
     requests.push(url)

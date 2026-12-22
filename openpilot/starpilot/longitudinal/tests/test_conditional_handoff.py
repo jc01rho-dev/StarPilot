@@ -1,21 +1,23 @@
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import patch
 
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
+from openpilot.common.test import require_value
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import apply_conditional_stop_hold, conditional_handoff_for_frame, update_curve_frame
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import SavedPreferences, encode_preferences
+from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
 from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner
 from openpilot.starpilot.curve_speed.host import CurveHost
-from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
 
 BOOT = 101_000_000_000
 NOW = 100_000_000_000
@@ -48,13 +50,47 @@ class ConditionalHandoffTests(unittest.TestCase):
     directory = tempfile.TemporaryDirectory()
     self.addCleanup(directory.cleanup)
     self.params = Params(directory.name)
+    self.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CEM))), block=True)
     self.host = ConditionalPlannerHost(self.params)
     self.addCleanup(self.host.close)
     self.cp = CarInterface.get_non_essential_params(CAR.HYUNDAI_IONIQ_6)
     self.cp.openpilotLongitudinalControl = True
     self.sm = Frame()
-    self.save(ModeChoice.CEM)
     self.host.settings.refresh(NOW)
+
+  def test_handoff_requires_current_drive_and_longitudinal_authority(self):
+    key = require_value(conditional_handoff_for_frame(self.host, self.sm, self.cp, NOW, DRIVE))
+    self.assertEqual(key[2:], (DRIVE, ModeChoice.CEM.value))
+    self.assertIsNone(conditional_handoff_for_frame(self.host, self.sm, self.cp, NOW, DRIVE + 1))
+    self.cp.openpilotLongitudinalControl = False
+    self.assertIsNone(conditional_handoff_for_frame(self.host, self.sm, self.cp, NOW, DRIVE))
+    self.cp.openpilotLongitudinalControl = True
+    self.params.put_bool('SafeMode', True, block=True)
+    self.host.settings.last_refresh_ns = None
+    self.assertIsNone(conditional_handoff_for_frame(self.host, self.sm, self.cp, NOW, DRIVE))
+
+  def test_committed_standstill_reaches_longitudinal_plan(self):
+    self.sm['carState'].vEgo = 0.
+    self.sm['carState'].standstill = True
+    self.sm['selfdriveState'].experimentalMode = False
+    self.host.mode.drive_id = DRIVE
+    detector = self.host.mode.projector.stop_detector
+    detector.standstill_committed = True
+    planner = LongitudinalPlanner(self.cp, init_v=0.)
+    for _ in range(20):
+      update_curve_frame(planner, self.sm, self.cp, NOW)
+    self.assertFalse(planner.output_should_stop)
+    self.assertTrue(apply_conditional_stop_hold(self.host, planner, self.sm, self.cp, NOW, DRIVE, now_boot_ns=BOOT))
+    published = []
+    planner.publish(self.sm, SimpleNamespace(send=lambda service, value: published.append(value) if service == 'longitudinalPlan' else None))
+    self.assertTrue(published[-1].longitudinalPlan.shouldStop)
+    self.assertLessEqual(published[-1].longitudinalPlan.aTarget, 0.)
+    detector.standstill_committed = False
+    update_curve_frame(planner, self.sm, self.cp, NOW + 10_000_000)
+    self.assertFalse(apply_conditional_stop_hold(self.host, planner, self.sm, self.cp, NOW + 10_000_000,
+                                                 DRIVE, now_boot_ns=BOOT + 10_000_000))
+    planner.publish(self.sm, SimpleNamespace(send=lambda service, value: published.append(value) if service == 'longitudinalPlan' else None))
+    self.assertFalse(published[-1].longitudinalPlan.shouldStop)
 
   def key(self, now=NOW, drive=DRIVE):
     return conditional_handoff_for_frame(self.host, self.sm, self.cp, now, drive)
@@ -191,7 +227,3 @@ class ConditionalHandoffTests(unittest.TestCase):
     self.assertFalse(apply_conditional_stop_hold(self.host, planner, self.sm, self.cp, NOW + 1_000_000_000,
                                                DRIVE, now_boot_ns=BOOT + 1_000_000_000))
     self.assertFalse(self.host.mode.projector.stop_detector.standstill_committed)
-
-
-if __name__ == '__main__':
-  unittest.main()

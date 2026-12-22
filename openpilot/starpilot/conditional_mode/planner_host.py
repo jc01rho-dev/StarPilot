@@ -13,6 +13,7 @@ from openpilot.starpilot.conditional_mode.projection import ConditionalOwnerCont
 from openpilot.starpilot.conditional_mode.runtime_settings import ConditionalSettingsOwner, SettingsSnapshot
 from openpilot.starpilot.conditional_mode.status import StatusPublisher, settings_fingerprint
 from openpilot.starpilot.conditional_mode.ui_action import current_authority, exact_settings, observation as ui_observation
+from openpilot.starpilot.longitudinal.profile_runtime import selected_follow_time
 
 
 # Disabled scene owners are false; enabled owners without fresh observations are unknown.
@@ -21,15 +22,6 @@ LEGACY_SCENE_OWNERS = frozenset((
   'traffic_mode', 'stop_sign_confirmed', 'forcing_stop',
   'dashboard_stop_sign', 'committed_turn_scene', 'red_light', 'plan_forcing_stop',
 ))
-
-
-def selected_follow_time(planner) -> float | None:
-  """Read the time the native MPC actually selected in this model cycle."""
-  try:
-    value = float(planner.mpc.params[0, 4])
-  except (AttributeError, IndexError, TypeError, ValueError, OverflowError):
-    return None
-  return value if math.isfinite(value) and 0.5 <= value <= 3.0 else None
 
 
 class ConditionalPlannerHost:

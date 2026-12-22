@@ -1,9 +1,7 @@
 """Actual custom Event acknowledgment and historical alert compatibility."""
 
-from types import SimpleNamespace as NS
-from dataclasses import replace
-import time
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 from openpilot.common.test import require_value
@@ -30,49 +28,53 @@ class TestEffectiveStatus(unittest.TestCase):
     from openpilot.selfdrive.selfdrived.alertmanager import AlertManager
     from openpilot.selfdrive.selfdrived.events import Events
     from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD, State
+    from openpilot.starpilot.aol.runtime import AxisDecision
 
     sent = {}
     daemon = SelfdriveD.__new__(SelfdriveD)
     daemon.enabled = daemon.active = daemon.experimental_mode = True
     daemon.personality = 'standard'
-    self.enterContext(patch.object(daemon, "state_machine", NS(state=State.enabled), create=True))
+    self.enterContext(patch.object(daemon, 'state_machine', NS(state=State.enabled), create=True))
     daemon.events = Events()
     daemon.events_prev = []
     daemon.AM = AlertManager()
-    from openpilot.starpilot.aol.runtime import AxisDecision
     daemon.aol_axis_decision = AxisDecision()
     daemon.aol_replay = False
     daemon.conditional_replay = True
     daemon.conditional_ack_session = SESSION
     daemon.conditional_ack_sequence = 0
     sm = type('SM', (dict,), {'frame': 1})()
+    sm['deviceState'] = NS(startedMonoTime=NOW - 1_000_000_000)
     self.enterContext(patch.object(daemon, 'sm', sm, create=True))
-    current = time.monotonic_ns()
-    sm['deviceState'] = NS(startedMonoTime=current - 1_000_000_000)
     self.enterContext(patch.object(daemon, 'pm', NS(send=lambda service, event: sent.__setitem__(service, event.to_bytes())), create=True))
-    actual_proposal = replace(proposal(), observed_ns=current - 1_000_000, expires_ns=current + 30_000_000,
-                              drive_id=current - 1_000_000_000, model_ns=current - 20_000_000,
-                              car_state_ns=current - 5_000_000)
     daemon.conditional_result = ConsumerResult(True, True, 'proposed')
     daemon.conditional_consumer = ModeConsumer()
-    daemon.conditional_consumer.last = actual_proposal
-    daemon.publish_selfdriveState(NS(vEgo=12.0))
-    state = messaging.log_from_bytes(sent['selfdriveState'])
-    ack = messaging.log_from_bytes(sent['starpilotSelfdriveState'])
-    value = observation(ack.starpilotSelfdriveState, ack.logMonoTime)
-    assert value is not None
-    self.assertEqual(value.selfdrive_state_ns, state.logMonoTime)
-    self.assertEqual(value.effective_experimental, state.selfdriveState.experimentalMode)
-    self.assertEqual(value.reason, 'cem_speed')
+    daemon.conditional_consumer.last = proposal()
+    new_message = messaging.new_message
 
-    daemon.conditional_result = ConsumerResult(False, False, 'unavailable')
-    daemon.experimental_mode = False
-    daemon.publish_selfdriveState(NS(vEgo=12.0))
-    fallback = messaging.log_from_bytes(sent['starpilotSelfdriveState'])
-    value = observation(fallback.starpilotSelfdriveState, fallback.logMonoTime)
-    assert value is not None
-    self.assertFalse(value.accepted)
-    self.assertIsNone(value.reason)
+    def message_with_fixed_state_time(service, *args, **kwargs):
+      event = new_message(service, *args, **kwargs)
+      if service == 'selfdriveState':
+        event.logMonoTime = NOW - 1_000_000
+      return event
+
+    with patch.object(messaging, 'new_message', side_effect=message_with_fixed_state_time), \
+         patch('openpilot.selfdrive.selfdrived.selfdrived.time.monotonic_ns', return_value=NOW):
+      daemon.publish_selfdriveState(NS(vEgo=12.0))
+      state = messaging.log_from_bytes(sent['selfdriveState'])
+      ack = messaging.log_from_bytes(sent['starpilotSelfdriveState'])
+      value = require_value(observation(ack.starpilotSelfdriveState, ack.logMonoTime))
+      self.assertEqual(value.selfdrive_state_ns, state.logMonoTime)
+      self.assertEqual(value.effective_experimental, state.selfdriveState.experimentalMode)
+      self.assertEqual(value.reason, 'cem_speed')
+
+      daemon.conditional_result = ConsumerResult(False, False, 'unavailable')
+      daemon.experimental_mode = False
+      daemon.publish_selfdriveState(NS(vEgo=12.0))
+      fallback = messaging.log_from_bytes(sent['starpilotSelfdriveState'])
+      value = require_value(observation(fallback.starpilotSelfdriveState, fallback.logMonoTime))
+      self.assertFalse(value.accepted)
+      self.assertIsNone(value.reason)
 
   def test_serialized_accepted_receipt_binds_actual_mode_and_source_frame(self):
     event = publish_ack(session=SESSION, sequence=4, observed_ns=NOW, selfdrive_state_ns=NOW - 1_000_000,
