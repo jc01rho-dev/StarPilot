@@ -98,6 +98,18 @@ def end_navigation_action(owner, authorized):
                         invoke=end_navigation, section=action.section)
 
 
+def _fit_utf16(text: str, limit: int = 32) -> str:
+  units = 0
+  chars: list[str] = []
+  for char in text:
+    width = 2 if ord(char) > 0xFFFF else 1
+    if units + width > limit:
+      break
+    chars.append(char)
+    units += width
+  return "".join(chars).rstrip()
+
+
 def saved_navigation_actions(owner, authorized):
   try:
     settings = owner.read()
@@ -122,7 +134,7 @@ def saved_navigation_actions(owner, authorized):
     key = NAVIGATE_TO + place["id"]
     name = ''.join(char if char.isprintable() else ' ' for char in place["name"]).strip()
     prefix = place["label"].title() + ": " if "label" in place else ""
-    label = f"Go to {prefix}{name or 'Saved place'}"[:32].rstrip()
+    label = _fit_utf16(f"Go to {prefix}{name or 'Saved place'}")
     actions[key] = FavoriteAction(key, label, available=available, token=revision,
                                   invoke=lambda identity=place["id"]: navigate(identity), section="Navigation")
   return actions
