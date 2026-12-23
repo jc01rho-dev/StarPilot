@@ -22,7 +22,7 @@ def supported(cp):
   owners = [c for c in cp.safetyConfigs if c.safetyModel not in
             (structs.CarParams.SafetyModel.silent, structs.CarParams.SafetyModel.noOutput)]
   if (len(owners) != 1 or owners[0].safetyModel != structs.CarParams.SafetyModel.volkswagen or
-      owners[0].safetyParam not in (0, 1, 8, 9, 24, 25, 40, 41, 0x41, 0x59)):
+      owners[0].safetyParam not in (0, 1, 8, 9, 24, 25, 40, 41, 0x41, 0x49, 0x59, 0x69)):
     return False
   pid = cp.lateralTuning.pid
   return (list(pid.kpBP) == [0.] and list(pid.kiBP) == [0.] and len(pid.kpV) == len(pid.kiV) == 1 and
