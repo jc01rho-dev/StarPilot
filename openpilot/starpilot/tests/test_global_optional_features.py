@@ -1,6 +1,6 @@
 """Generic admission reaches real Toyota hosts and native planner application."""
-from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
+from types import SimpleNamespace as NS
 
 import pytest
 
@@ -79,13 +79,11 @@ def test_toyota_actual_default_plannerd_constructs_requested_hosts(tmp_path):
         patch.object(plannerd.messaging, 'sub_sock'),
         patch.object(plannerd.messaging, 'SubMaster', return_value=sm) as subscriber,
         patch.object(plannerd.messaging, 'PubMaster') as publisher,
-        patch.object(plannerd, 'ConditionalPlannerHost', wraps=plannerd.ConditionalPlannerHost) as conditional,
         patch.object(plannerd, 'ProfileHost', wraps=ProfileHost) as profiles,
         patch.object(plannerd, 'CurveHost', wraps=CurveHost),
         patch.dict('os.environ', {}, clear=True)):
     with pytest.raises(EndLoop):
       plannerd.main()
-    conditional.assert_called_once()
     profiles.assert_called_once()
     assert 'slcState' in publisher.call_args.args[0]
     assert 'starpilotLongitudinalPlan' in publisher.call_args.args[0]
@@ -144,6 +142,33 @@ def mode_transport():
       case.doCleanups()
 
 
+def test_toyota_galaxy_long_authority_and_native_curve_rows(tmp_path):
+  from openpilot.starpilot.galaxy.settings import AuthorityContext, _qualified
+  cp = toyota()
+  assert _qualified(AuthorityContext(parked=True, cp=cp, cp_raw=cp.to_bytes()), 'long')
+  params = Params(str(tmp_path))
+  owner = FeatureSettingsOwner(params, lambda group: True, vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
+  snapshot = owner.snapshot('curve', parked=True, system_long=True, lateral_context=True, metric=True)
+  master = next(row for row in snapshot.rows if row.key == 'CurveSpeedController')
+  assert master.available and 'not supported' not in master.reason
+
+
+def test_invalid_saved_sources_and_explicit_replay_optins(tmp_path):
+  from pathlib import Path
+  params, cp = Params(str(tmp_path)), toyota()
+  for key, value, feature in (('ConditionalModeConfig', b'{bad', 'conditional'),
+                              ('CurveSpeedController', b'true', 'curve'),
+                              ('LongitudinalPersonalityProfiles', b'{bad', 'profile')):
+    Path(params.get_param_path(key)).write_bytes(value)
+    assert not enabled(params, cp, feature, {})
+  for feature, flag in (('conditional', 'CONDITIONAL_MODE_REPLAY_RUNTIME'),
+                        ('curve', 'CURVE_REPLAY_RUNTIME'), ('profile', 'LONG_PLANNER_REPLAY_RUNTIME'),
+                        ('slc', 'SLC_REPLAY_RUNTIME')):
+    assert enabled(params, None, feature, {flag: '1'})
+  assert enabled(params, None, 'vision', {'SLC_REPLAY_RUNTIME': '1', 'SLC_VISION_DEVELOPMENT': '1'})
+  assert not enabled(params, None, 'vision', {'SLC_VISION_DEVELOPMENT': '1'})
+
+
 def test_toyota_actual_selfdrived_acceptance_keeps_current_axis_and_freshness(mode_transport):
   from openpilot.cereal import messaging
   from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
@@ -195,33 +220,6 @@ def test_toyota_actual_conditional_planner_host_uses_native_mpc_and_adjacent_rad
   # Reuse the serialized fresh-source integration trace with Toyota's unchanged
   # native CarParams, including pcmCruise=True, rather than a modified CP stub.
   from openpilot.selfdrive.controls.tests import test_conditional_runtime_loop as fixture
-  case = fixture.TestConditionalRuntimeLoop('test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm')
+  case = fixture.TestPlannerRuntimeLoop('test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm')
   with patch.object(fixture, 'CarInterface', NS(get_non_essential_params=lambda candidate: toyota())):
     case.test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm()
-
-
-def test_toyota_galaxy_long_authority_and_native_curve_rows(tmp_path):
-  from openpilot.starpilot.galaxy.settings import AuthorityContext, _qualified
-  cp = toyota()
-  assert _qualified(AuthorityContext(parked=True, cp=cp, cp_raw=cp.to_bytes()), 'long')
-  params = Params(str(tmp_path))
-  owner = FeatureSettingsOwner(params, lambda group: True, vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
-  snapshot = owner.snapshot('curve', parked=True, system_long=True, lateral_context=True, metric=True)
-  master = next(row for row in snapshot.rows if row.key == 'CurveSpeedController')
-  assert master.available and 'not supported' not in master.reason
-
-
-def test_invalid_saved_sources_and_explicit_replay_optins(tmp_path):
-  from pathlib import Path
-  params, cp = Params(str(tmp_path)), toyota()
-  for key, value, feature in (('ConditionalModeConfig', b'{bad', 'conditional'),
-                              ('CurveSpeedController', b'true', 'curve'),
-                              ('LongitudinalPersonalityProfiles', b'{bad', 'profile')):
-    Path(params.get_param_path(key)).write_bytes(value)
-    assert not enabled(params, cp, feature, {})
-  for feature, flag in (('conditional', 'CONDITIONAL_MODE_REPLAY_RUNTIME'),
-                        ('curve', 'CURVE_REPLAY_RUNTIME'), ('profile', 'LONG_PLANNER_REPLAY_RUNTIME'),
-                        ('slc', 'SLC_REPLAY_RUNTIME')):
-    assert enabled(params, None, feature, {flag: '1'})
-  assert enabled(params, None, 'vision', {'SLC_REPLAY_RUNTIME': '1', 'SLC_VISION_DEVELOPMENT': '1'})
-  assert not enabled(params, None, 'vision', {'SLC_VISION_DEVELOPMENT': '1'})

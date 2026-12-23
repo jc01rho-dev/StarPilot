@@ -2,13 +2,16 @@
 from contextlib import ExitStack
 from unittest import mock
 
+import numpy as np
 import pytest
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.aol import BP_LATERAL
 from opendbc.car.ford.values import CAR
 from openpilot.cereal import log, messaging
+from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.ui import soundd
 from openpilot.starpilot.aol.tests import test_ioniq_availability as fixture
 from openpilot.starpilot.aol.tests.test_ordinary_source_availability import settings
 
@@ -407,3 +410,48 @@ def test_ford_merge_reconciles_late_input_before_axis_decision(platform, gas, af
         assert not sd.events.contains(fixture.ET.ENABLE)
       if pulse == 'invalid_then_valid':
         assert axis.sourceCarStateMonoTime == 0 and not sd.conditional_car_state_valid
+
+
+
+@pytest.mark.parametrize('withdrawal', [False, True])
+def test_lightning_warns_when_native_zeroes_both_requested_axes(tmp_path, withdrawal):
+  case = fixture.IoniqAvailabilityTests(methodName='runTest')
+  with OpenpilotPrefix(), ExitStack() as cleanup:
+    cleanup.callback(case.doCleanups)
+    cp = profile(bluepilot=True, platform=CAR.FORD_F_150_LIGHTNING_MK1)
+    sd, _, drive = case._authority_callers(True, cp=cp, genuine_events=True)
+    cs = fixture.car_state()
+    cs.cruiseState.enabled = True
+    for tick in range(3):
+      axis, _, command = drive(tick, observed_state=cs, **settings('combined', 10_000_000_000 + tick * 10_000_000, tick + 1))
+    assert axis.lateralActive and axis.longitudinalActive and command.latActive
+    inputs = settings('combined', 10_030_000_000, 4)
+    inputs.update(native_request_lat=not withdrawal, native_request_long=not withdrawal, allowed=not withdrawal)
+    axis, state, command = drive(3, observed_state=cs, long_allowed=not withdrawal, panda_controls_allowed=True, **inputs)
+    assert command.latActive == (not withdrawal) and command.longActive == (not withdrawal)
+    assert axis.desiredLateral and axis.desiredLongitudinal
+    assert getattr(sd, "aol_native_takeover_alert", False) == withdrawal
+    if withdrawal:
+      assert state.alertType == 'commIssue/immediateDisable'
+      assert state.alertText1 == 'TAKE CONTROL IMMEDIATELY'
+      assert str(state.alertSound) == 'warningImmediate'
+      daemon = soundd.Soundd(Params(str(tmp_path / 'params')), pack_root=tmp_path / 'packs')
+      daemon.saved_volumes['WarningImmediateVolume'] = 0
+
+      class SoundState:
+        updated = {'selfdriveState': True}
+        logMonoTime = {}
+        valid = {'selfdriveState': True}
+        alive = {'selfdriveState': True}
+
+        def __getitem__(self, service):
+          assert service == 'selfdriveState'
+          return state
+
+      daemon.get_audible_alert(SoundState())
+      assert daemon.current_alert == soundd.AudibleAlert.warningImmediate
+      assert not daemon.warning_mute_allowed
+      assert daemon.alert_volume_key(soundd.AudibleAlert.warningImmediate) is None
+      assert np.any(daemon.get_sound_data(2048))
+      axis, _, command = drive(4, observed_state=cs, **settings('combined', 10_040_000_000, 5))
+      assert command.latActive and command.longActive

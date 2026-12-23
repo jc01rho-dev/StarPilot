@@ -137,6 +137,10 @@ class ConditionalFeature:
     return self._media_rows(document, safe, safe_readable, config_valid=valid)
 
   def rows(self, page: str, parked: bool) -> list[FeatureRow]:
+    if page == "profiles":
+      keys = {"", RESET, PREFIX + "cem:stop_lights", PREFIX + "cem:model_stop_s"}
+      return [replace(row, label="Restore all driving mode defaults") if row.key == RESET else row
+              for row in self.rows("conditional/cem", parked) if row.key in keys]
     if page == "conditional/ccm":
       return []
     document, units, readable, valid_units, metric = self._source()

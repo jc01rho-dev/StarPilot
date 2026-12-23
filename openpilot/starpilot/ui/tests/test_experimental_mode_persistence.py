@@ -83,17 +83,38 @@ class TestExperimentalPersistence(unittest.TestCase):
     self.assertFalse(self.runtime_mode(self.drive()))
     self.assertEqual(self.saved_raw(), b"1")
 
-  def test_absent_or_off_choices_stay_off_across_stock_and_supported_startup(self):
-    for saved in (None, False):
+  def test_end_to_end_requires_capability_and_saved_preference(self):
+    for saved in (None, False, True):
       with self.subTest(saved=saved):
         if saved is not None:
           self.params.put_bool("ExperimentalMode", saved, block=True)
         for available in (False, True):
           self.cp.openpilotLongitudinalControl = available
           self.cp.pcmCruise = not available
-          self.assertFalse(self.runtime_mode(self.drive()))
-          self.assertEqual(self.saved_raw(), None if saved is None else b"0")
-          self.assertEqual(self.saved_mode(), "Chill")
+          self.assertEqual(self.runtime_mode(self.drive()), available and saved is True)
+          self.assertEqual(self.saved_raw(), None if saved is None else b"1" if saved else b"0")
+          self.assertEqual(self.saved_mode(), "End to End" if saved is True else "Chill")
+
+  def test_compact_safe_mode_disables_and_clears_saved_experimental_mode(self):
+    self.cp.openpilotLongitudinalControl = True
+    ui = NS(params=self.params, CP=self.cp, has_longitudinal_control=True, engaged=False, started=False,
+            add_engaged_transition_callback=Mock(), update_params=Mock(),
+            sm={"selfdriveState": NS(experimentalMode=False)})
+    for module in (compact, common):
+      self.enterContext(patch.object(module, "ui_state", ui))
+    self.enterContext(patch.object(compact, "live_params", return_value=self.params))
+    self.enterContext(patch.object(gui_app, "font", return_value=rl.Font()))
+    self.enterContext(patch.object(gui_app, "texture", return_value=NS(width=64, height=64)))
+    panel = compact.TogglesLayoutMici()
+    self.params.put_bool("ExperimentalMode", True, block=True)
+    self.params.put_bool("SafeMode", True, block=True)
+    panel._update_toggles()
+    self.assertFalse(panel._experimental_btn.enabled)
+    self.assertEqual(self.saved_raw(), b"0")
+    self.params.put_bool("SafeMode", False, block=True)
+    panel._update_toggles()
+    self.assertTrue(panel._experimental_btn.enabled)
+    self.assertEqual(self.saved_raw(), b"0")
 
   def test_both_settings_layouts_preserve_saved_mode_and_block_unsupported_toggles(self):
     ui = NS(params=self.params, CP=self.cp, has_longitudinal_control=False, engaged=False, started=False,
@@ -119,15 +140,16 @@ class TestExperimentalPersistence(unittest.TestCase):
     self.cp.pcmCruise = False
     large_panel._update_toggles()
     compact_panel._update_toggles()
+    self.assertIn("ExperimentalMode", large_panel._toggles)
+    self.assertIn("ExperimentalMode", dict(compact_panel._refresh_toggles))
     from openpilot.system.ui.widgets.list_view import ToggleAction
 
     action = large_panel._toggles["ExperimentalMode"].action_item
     assert isinstance(action, ToggleAction)
     self.assertTrue(action.get_state())
-    self.assertTrue(large_panel._toggles["ExperimentalMode"].action_item.enabled)
+    self.assertTrue(action.enabled)
     self.assertTrue(compact_panel._experimental_btn._checked)
     self.assertTrue(compact_panel._experimental_btn.enabled)
-    # An explicit user selection remains able to turn full-time Experimental off.
     self.assertTrue(large_panel.request_toggle("ExperimentalMode", False))
     self.assertEqual(self.saved_raw(), b"0")
     self.assertEqual(self.saved_mode(), "Chill")

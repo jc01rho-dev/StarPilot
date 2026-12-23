@@ -1,4 +1,4 @@
-"""Default-off conditional join after a real native longitudinal MPC cycle."""
+"""SLC source and lifecycle checks at the native longitudinal entry point."""
 
 import json
 import os
@@ -10,25 +10,26 @@ from unittest.mock import Mock, call, patch
 
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
-from openpilot.common.test import require_value
 from openpilot.starpilot.audio.departure_alert import DepartureNotifications
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.common.test import require_value
 from openpilot.selfdrive.controls import plannerd
-from openpilot.selfdrive.controls.radard import RadarD
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import current_manual_event, queue_cruise_event
-from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost, selected_follow_time
+from openpilot.selfdrive.controls.radard import RadarD
+from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.policy import ConditionalModePolicy, ManualIntent, ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import CCMOptions, CEMOptions, SavedPreferences, encode_preferences
 from openpilot.starpilot.conditional_mode.projection import ConditionalOwnerContext, ObservedBool
 from openpilot.starpilot.conditional_mode.runtime_settings import DOCUMENT_KEY
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
 from openpilot.starpilot.conditional_mode.tests.test_projection import BOOT, MONO, FakeSubMaster, serialized_scene
+from openpilot.starpilot.longitudinal.profile_runtime import selected_follow_time
 from openpilot.starpilot.speed_limits.runtime import Action as SlcAction, CruiseEvent as SlcCruiseEvent
 
 
-class TestConditionalRuntimeLoop(unittest.TestCase):
+class TestPlannerRuntimeLoop(unittest.TestCase):
   def test_slc_unit_change_preserves_cap_and_queued_driver_event(self):
     from openpilot.starpilot.speed_limits import offset_document as od
     from openpilot.starpilot.speed_limits.runtime import Action, CruiseEvent
@@ -131,7 +132,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       self.assertFalse(actions)
       self.assertEqual(len(cruise), 1)
 
-  def test_starpilot_loop_subscriptions_follow_conditional_selection(self):
+  def test_starpilot_loop_preserves_slc_transport_and_conditional_owner(self):
     class EndLoop(Exception):
       pass
 
@@ -266,7 +267,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
 
   def test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
-    planner = LongitudinalPlanner(cp, init_v=25.0)
+    planner = LongitudinalPlanner(cp, init_v=25.0, clock_ns=lambda: MONO)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put(DOCUMENT_KEY, json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CCM))), block=True)
@@ -337,7 +338,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           sm.recv_time[service] = event.logMonoTime / 1e9
           sm.valid[service] = bool(event.valid)
           sm.seen[service] = sm.alive[service] = True
-        planner.update(sm)
+        planner.update(sm, now_ns=stamp + 2_000_000)
         current, _ = owner.sample(sm, cp, planner, now_mono_ns=stamp + 2_000_000,
                                    now_boot_ns=BOOT + stamp - MONO + 2_000_000, sample_skew_ns=1000,
                                    drive_id=MONO - 1_000_000_000, native_plan_valid=True)
@@ -363,12 +364,11 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       self.assertIs(current.projected.scene.adjacent_lead_ambiguous, True)
       assert ccm_decision is not None
       self.assertEqual(ccm_decision.reason.value, 'ccm_veto')
-      assert ccm_decision is not None
       self.assertIs(ccm_decision.requested_experimental, True)  # Real adjacent radar veto exits Chill immediately.
 
   def test_current_build_disabled_scenes_make_chill_launch_known(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
-    planner = LongitudinalPlanner(cp, init_v=15.0)
+    planner = LongitudinalPlanner(cp, init_v=15.0, clock_ns=lambda: MONO)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put(DOCUMENT_KEY, json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CCM,
@@ -384,7 +384,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       event = MONO + 50_000_000
       sm.stamp(event)
       sm.payloads.update(serialized_scene(stamp=BOOT + 50_000_000))
-      planner.update(sm)
+      planner.update(sm, now_ns=event)
       known, _ = supported_disabled.sample(sm, cp, planner, now_mono_ns=event + 1_000_000,
                                            now_boot_ns=BOOT + 51_000_000, sample_skew_ns=1000,
                                            drive_id=MONO, native_plan_valid=True)
@@ -397,7 +397,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
 
   def test_current_configuration_and_explicitly_disabled_scene_owners(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
-    planner = LongitudinalPlanner(cp, init_v=15.0)
+    planner = LongitudinalPlanner(cp, init_v=15.0, clock_ns=lambda: MONO)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       saved = SavedPreferences(mode=ModeChoice.CEM,
@@ -413,7 +413,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       event = MONO + 50_000_000
       sm.stamp(event)
       sm.payloads.update(serialized_scene(stamp=BOOT + 50_000_000, experimental_mode=True))
-      planner.update(sm)
+      planner.update(sm, now_ns=event)
       proposal, _ = owner.sample(sm, cp, planner, now_mono_ns=event + 1_000_000,
                                  now_boot_ns=BOOT + 51_000_000, sample_skew_ns=1000, drive_id=MONO)
       assert proposal.projected is not None
@@ -437,7 +437,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       sm.stamp(next_event)
       sm.payloads.update(serialized_scene(stamp=BOOT + 100_000_000, standstill=True, gas_pressed=True,
                                           experimental_mode=True))
-      planner.update(sm)
+      planner.update(sm, now_ns=next_event)
       held, _ = owner.sample(sm, cp, planner, now_mono_ns=next_event + 1_000_000,
                              now_boot_ns=BOOT + 101_000_000, sample_skew_ns=1000, drive_id=MONO,
                              owner_context=ConditionalOwnerContext(stop_sign_confirmed=ObservedBool(True, next_event)))
@@ -446,7 +446,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
 
   def test_manual_receipt_is_distinct_and_requires_receiver_mapping(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
-    planner = LongitudinalPlanner(cp, init_v=15.0)
+    planner = LongitudinalPlanner(cp, init_v=15.0, clock_ns=lambda: MONO)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put(DOCUMENT_KEY, json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CEM,
@@ -477,7 +477,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       stamp = MONO + 50_000_000
       sm.stamp(stamp)
       sm.payloads.update(serialized_scene(stamp=BOOT + 50_000_000))
-      planner.update(sm)
+      planner.update(sm, now_ns=stamp)
       fingerprint = settings_fingerprint(owner.settings.current)
       assert fingerprint is not None
       slc, curve, manual = deque(), deque(), deque()
@@ -496,7 +496,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       later = MONO + 100_000_000
       sm.stamp(later)
       sm.payloads.update(serialized_scene(stamp=BOOT + 100_000_000))
-      planner.update(sm)
+      planner.update(sm, now_ns=later)
       owner.sample(sm, cp, planner, now_mono_ns=later + 1_000_000, now_boot_ns=BOOT + 101_000_000,
                    sample_skew_ns=1000, drive_id=MONO, manual_event=receipt(2, later, fingerprint))
       assert owner.manual_state is not None
@@ -510,7 +510,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
   def test_actual_mpc_headway_settings_and_model_lane_join_without_manual_owner(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
     cp.pcmCruise = False
-    planner = LongitudinalPlanner(cp, init_v=15.0)
+    planner = LongitudinalPlanner(cp, init_v=15.0, clock_ns=lambda: MONO)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       saved = SavedPreferences(mode=ModeChoice.CEM,
@@ -528,7 +528,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         event = MONO + index * 50_000_000
         sm.stamp(event)
         sm.payloads.update(serialized_scene(stamp=BOOT + index * 50_000_000, left_blinker=True, left_edge=-2.0))
-        planner.update(sm)
+        planner.update(sm, now_ns=event)
         selected = selected_follow_time(planner)
         assert selected is not None
         self.assertAlmostEqual(selected, float(planner.mpc.params[0, 4]))
@@ -543,18 +543,56 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         status = owner.status.attach(None, proposal, snapshot, now_ns=event + 1_000_000,
                                      drive_id=MONO, model_ns=event, car_state_ns=event)
         observed = messaging.log_from_bytes(status.to_bytes()).slcState.conditionalMode
-        assert snapshot is not None
         self.assertEqual(observed.settingsRevision, snapshot.revision)
         self.assertTrue(observed.hasOverride)
         self.assertEqual(str(observed.status), 'proposed')
 
   def test_invalid_native_headway_is_unavailable(self):
-    class Native:
-      mpc = type('MPC', (), {'params': [[0.0, 0.0, 0.0, 0.0, float('nan')]]})()
+    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    planner = LongitudinalPlanner(cp, clock_ns=lambda: MONO)
+    planner.mpc.params[0, 4] = float('nan')
 
-    self.assertIsNone(selected_follow_time(Native()))
+    self.assertIsNone(selected_follow_time(planner))
     self.assertIsNone(selected_follow_time(object()))
 
+  def test_starpilot_loop_subscriptions_follow_conditional_selection(self):
+    class EndLoop(Exception):
+      pass
 
-if __name__ == '__main__':
-  unittest.main()
+    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
+    with tempfile.TemporaryDirectory() as directory:
+      params = Params(directory)
+      params.put('CarParams', cp.to_bytes(), block=True)
+      params.put_bool('SpeedLimitController', False, block=True)
+      params.put_bool('ShowSpeedLimits', False, block=True)
+      params.put_bool('CurveSpeedController', False, block=True)
+      for enabled in (False, True):
+        params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(
+          mode=ModeChoice.CEM if enabled else ModeChoice.STOCK))), block=True)
+        params.put_bool('SafeMode', not enabled, block=True)
+        params.put_bool('UseStarPilotLongitudinalPlanner', enabled, block=True)
+        with self.subTest(enabled=enabled):
+          sm = Mock()
+          sm.update.side_effect = EndLoop
+          settings = {'CONDITIONAL_MODE_REPLAY_RUNTIME': '0',
+                      'SLC_REPLAY_RUNTIME': '0', 'CURVE_REPLAY_RUNTIME': '0', 'LONG_PLANNER_REPLAY_RUNTIME': '0'}
+          with patch.dict(os.environ, settings, clear=True), patch.object(plannerd, 'Params', return_value=params), \
+               patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                     side_effect=lambda: DepartureNotifications(params)), \
+               patch.object(plannerd, 'config_realtime_process'), \
+               patch.object(plannerd, 'ConditionalPlannerHost', wraps=ConditionalPlannerHost) as conditional_ctor, \
+               patch.object(messaging, 'PubMaster') as publisher, \
+               patch.object(messaging, 'SubMaster', return_value=sm), patch.object(messaging, 'sub_sock') as subscribe:
+            with self.assertRaises(EndLoop):
+              plannerd.starpilot_main()
+          self.assertEqual(subscribe.call_args_list, [
+            call('carState', conflate=False),
+            call('slcAction', conflate=False),
+            call('slcCruiseEvent', conflate=False)])
+          # Status and transport are reserved independently of saved SLC/CEM
+          # admission, so a later saved change can attach without restarting.
+          self.assertEqual(publisher.call_args.args[0], ['longitudinalPlan', 'starpilotLongitudinalPlan',
+                                                       'driverAssistance', 'slcState'])
+          self.assertEqual(conditional_ctor.call_count, int(enabled))
+          if enabled:
+            self.assertIs(conditional_ctor.call_args.args[0], params)

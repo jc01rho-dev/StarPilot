@@ -77,8 +77,8 @@ def retire_settings(params):
   try:
     state = json.loads(state_raw) if state_readable and state_raw is not None else {"version": 1, "completed": []}
     state_valid = (isinstance(state, dict) and set(state) == {"version", "completed"} and state["version"] == 1 and
-                   isinstance(state["completed"], list) and len(state["completed"]) <= 3 and
-                   all(group in ("cruise", "profiles", "display") for group in state["completed"]))
+                   isinstance(state["completed"], list) and len(state["completed"]) <= 4 and
+                   all(group in ("cruise", "profiles", "display", "driving_mode") for group in state["completed"]))
   except (ValueError, UnicodeError):
     state, state_valid = {"version": 1, "completed": []}, False
   if not state_readable or not state_valid:

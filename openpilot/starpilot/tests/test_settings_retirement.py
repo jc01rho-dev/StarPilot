@@ -1,7 +1,9 @@
 import unittest
+from tempfile import TemporaryDirectory
 import tempfile
 import json
 from pathlib import Path
+from openpilot.common.params import Params
 from openpilot.starpilot.lateral.tests.test_inferred_torque_overrides import SavedParams
 from openpilot.starpilot.settings_retirement import retire_settings, PROFILE_FLAGS
 from openpilot.starpilot.longitudinal.profile_document import default_personality_profiles, profile_document, migrate_profile_document
@@ -108,6 +110,20 @@ class TestSettingsRetirement(unittest.TestCase):
     retire_settings(self.params)
     self.assertEqual(self.params.get('ForceStops'), b'1')
 
+
+  def test_existing_driving_mode_retirement_marker_preserves_later_choice(self):
+    from openpilot.starpilot.conditional_mode.policy import ModeChoice
+    from openpilot.starpilot.conditional_mode.preferences import SavedPreferences, decode_preferences, encode_preferences
+
+    self.params.put('SettingsRetirementState', {'version': 1, 'completed': ['cruise', 'profiles', 'display', 'driving_mode']})
+    selected = SavedPreferences(mode=ModeChoice.CEM)
+    self.params.put('ConditionalModeConfig', json.loads(encode_preferences(selected)))
+    self.params.put_bool('ExperimentalMode', False)
+    retire_settings(self.params)
+    self.assertEqual(decode_preferences(self.params.get('ConditionalModeConfig')), selected)
+    self.assertEqual(self.params.get('ExperimentalMode'), b'0')
+    self.assertEqual(set(json.loads(self.params.get('SettingsRetirementState'))['completed']),
+                     {'cruise', 'profiles', 'display', 'driving_mode'})
 
   def write(self, key, raw):
     Path(self.params.get_param_path(key)).write_bytes(raw)
@@ -221,3 +237,26 @@ class TestHighwaySmoothingEnrollment(unittest.TestCase):
     retire_settings(self.params)
     self.assertEqual(self.params.get("HighwaySmoothingLevel"), b"10.0")
     self.assertEqual(self.params.get("HighwaySmoothingZeroDefaultApplied"), b"1")
+
+class TestDrivingModePreservation(unittest.TestCase):
+  def test_retirement_preserves_saved_driving_mode(self):
+    from openpilot.starpilot.conditional_mode.policy import ModeChoice
+    from openpilot.starpilot.conditional_mode.preferences import (
+      CEMOptions, SavedPreferences, decode_preferences, encode_preferences,
+    )
+
+    for old in (ModeChoice.STOCK, ModeChoice.CEM, ModeChoice.CCM):
+      with self.subTest(old=old), TemporaryDirectory() as root:
+        params = Params(root)
+        saved = SavedPreferences(mode=old, cem=CEMOptions(stop_lights=False, model_stop_s=5.5))
+        params.put("ConditionalModeConfig", json.loads(encode_preferences(saved)), block=True)
+        params.put_bool("ExperimentalMode", False, block=True)
+        params.put_bool("SafeMode", True, block=True)
+        retire_settings(params)
+        self.assertFalse(params.get_bool("ExperimentalMode"))
+        self.assertTrue(params.get_bool("SafeMode"))
+        self.assertEqual(decode_preferences(Path(params.get_param_path("ConditionalModeConfig")).read_bytes()),
+                         saved)
+        retire_settings(params)
+        self.assertEqual(decode_preferences(Path(params.get_param_path("ConditionalModeConfig")).read_bytes()),
+                         saved)

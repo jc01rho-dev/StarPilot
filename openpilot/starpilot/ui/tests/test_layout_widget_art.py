@@ -54,6 +54,7 @@ def test_native_prompt_art_parses_in_galaxy_and_reports_obscured_widgets(profile
   from pathlib import Path
   import subprocess
   from PIL import Image
+  from openpilot.system.ui.lib.application import gui_app
   from openpilot.starpilot.ui.layout_preview_renderer import _Canvas, sample_state
   from openpilot.starpilot.ui.onroad_customization import validate_document
   from openpilot.starpilot.ui.presentation import Profile
@@ -117,6 +118,7 @@ def test_native_prompt_art_parses_in_galaxy_and_reports_obscured_widgets(profile
   finally:
     canvas.close()
     if own_window:
+      gui_app.unload_assets()
       rl.close_window()
 
 
@@ -280,6 +282,7 @@ def test_starport_widgets_get_sprites_and_empty_ones_keep_the_sketch(monkeypatch
 def test_large_editor_divider_uses_the_same_saved_toggle_as_the_hud(sidebar):
   import io
   from PIL import Image
+  from openpilot.system.ui.lib.application import gui_app
   from openpilot.starpilot.ui.layout_preview_renderer import LayoutPreviewRenderer
   from openpilot.starpilot.ui.raylib import rl
 
@@ -305,6 +308,7 @@ def test_large_editor_divider_uses_the_same_saved_toggle_as_the_hud(sidebar):
   finally:
     render.close()
     if owns_window:
+      gui_app.unload_assets()
       rl.close_window()
 
 
@@ -372,6 +376,7 @@ def test_saved_large_speed_position_keeps_horizon_style(monkeypatch, dx, dy, cen
 ])
 def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, options, count):
   from unittest.mock import Mock
+  from openpilot.system.ui.lib.application import gui_app
   from openpilot.starpilot.ui import layout_preview_renderer as renderer
   from openpilot.starpilot.ui.raylib import rl
 
@@ -401,4 +406,5 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
   finally:
     render.close()
     if owns_window:
+      gui_app.unload_assets()
       rl.close_window()

@@ -155,6 +155,10 @@
     "recipe": "openpilot/selfdrive/pandad/SConscript",
     "required_tracked": false
   },
+  "openpilot/selfdrive/pandad/tests/test_panda_spi_debug": {
+    "recipe": "openpilot/selfdrive/pandad/SConscript",
+    "required_tracked": false
+  },
   "openpilot/selfdrive/pandad/tests/test_peripheral_state": {
     "recipe": "openpilot/selfdrive/pandad/SConscript",
     "required_tracked": false

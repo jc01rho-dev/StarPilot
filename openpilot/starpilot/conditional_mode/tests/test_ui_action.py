@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -127,13 +126,13 @@ class TestUiAction(unittest.TestCase):
     return messaging.log_from_bytes(event.to_bytes())
 
   def settle(self, stamp):
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
+    self.sample(stamp)
+    worker = self.owner.manual_saved.worker
+    if worker is not None:
+      worker.join(timeout=2)
+      self.assertFalse(worker.is_alive(), 'manual writer did not settle')
       self.sample(stamp)
-      if self.owner.manual_saved.status == 'saved':
-        return
-      time.sleep(.005)
-    self.fail('manual writer did not settle')
+    self.assertEqual(self.owner.manual_saved.status, 'saved')
 
   def test_automatic_and_retired_mode_typed_cycle_and_actual_consumer(self):
     cases = ((choice, effective) for choice in (ModeChoice.CEM, ModeChoice.CCM) for effective in (False, True))
