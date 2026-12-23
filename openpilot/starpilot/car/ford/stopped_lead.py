@@ -258,19 +258,35 @@ class StandstillStoppedLead(RollingStoppedLead):
     super().reset()
     self.handover = None
     self.handover_ns = 0
+    self.handover_yielded = False
+
+  def limit(self, car, leads, now_ns, speed, target, stopping, accel_min):
+    if car.standstill:
+      self.handover = None
+      self.handover_yielded = False
+    return super().limit(car, leads, now_ns, speed, target, stopping, accel_min)
 
   def handover_stop(self, leads, speed, target, now_ns):
     dt = (now_ns - self.handover_ns) * 1e-9
     self.handover_ns = now_ns
     if not 0. < dt <= .15:
       self.handover = None
+      self.handover_yielded = False
     present = [lead for lead in leads if lead.present]
     lead = min(present, key=lambda candidate: float(candidate.dRel)) if present else None
     banded = speed <= HANDOVER_SPEED
-    if (speed <= (FINISH_EXIT_SPEED if self.handover is not None else MAX_EGO_SPEED) or speed > APPROACH_SPEED or target >= 0. or
-        target < (HANDOVER_EMERGENCY if banded else APPROACH_EMERGENCY) or
-        lead is None or not self.stopped(lead) or float(lead.dRel) > APPROACH_MAX_GAP):
+    emergency = target < (HANDOVER_EMERGENCY if banded else APPROACH_EMERGENCY)
+    if (lead is None or not self.stopped(lead) or float(lead.dRel) > APPROACH_MAX_GAP or
+        speed <= FINISH_EXIT_SPEED or speed > APPROACH_SPEED or target >= 0.):
       self.handover = None
+      self.handover_yielded = False
+      return None
+    if emergency:
+      if self.handover is not None:
+        self.handover_yielded = True
+      self.handover = None
+      return None
+    if self.handover_yielded or (self.handover is None and speed <= MAX_EGO_SPEED):
       return None
     gap = float(lead.dRel)
     limit = HANDOVER_MAX_DECEL if banded else APPROACH_MAX_DECEL
@@ -283,12 +299,13 @@ class StandstillStoppedLead(RollingStoppedLead):
     if self.handover is None:
       plan = approach_plan(speed, room, closing)
       want = math.inf if plan is None else _profile(speed, *plan)
-      if want > limit or (want < HANDOVER_ENGAGE_DECEL and target > HANDOVER_ENGAGE_TARGET or
-                          gap > self.stop_distance + HOLD_MARGIN if banded else abs(target + want) > APPROACH_ENGAGE_MARGIN):
+      if want > limit or target < -(limit + APPROACH_ENGAGE_MARGIN) or (
+          want < HANDOVER_ENGAGE_DECEL and target > HANDOVER_ENGAGE_TARGET or
+          gap > self.stop_distance + HOLD_MARGIN if banded else abs(target + want) > APPROACH_ENGAGE_MARGIN):
         return None
-      self.handover = [room, max(plan[1], HANDOVER_MIN_DECEL), target, closing, FINISH_DECEL]
+      self.handover = [room, max(plan[1], HANDOVER_MIN_DECEL), target, closing, FINISH_DECEL, target]
       return target
-    remaining, band, out, filtered, finish = self.handover
+    remaining, band, out, filtered, finish, planner_target = self.handover
     remaining -= (speed * _closing_scale(speed, closing) - min(max(float(lead.vLead), 0.), MAX_LEAD_SPEED)) * dt
     remaining += APPROACH_ROOM_FILTER * (room - remaining)
     filtered += APPROACH_ROOM_FILTER * (closing - filtered)
@@ -322,7 +339,11 @@ class StandstillStoppedLead(RollingStoppedLead):
       desired = -min(max(_profile(speed, band, band, finish), needed), limit)
       release = FINISH_RELEASE_JERK * dt if speed <= FINISH_START else 0.
     out = min(max(desired, out - HANDOVER_APPLY_JERK * dt), out + release)
-    self.handover = [remaining, band, out, filtered, finish]
+    if target < planner_target and target < out:
+      self.handover = None
+      self.handover_yielded = True
+      return None
+    self.handover = [remaining, band, out, filtered, finish, max(planner_target, target)]
     return out
 
   def stopped(self, lead, max_speed=MAX_LEAD_SPEED):
