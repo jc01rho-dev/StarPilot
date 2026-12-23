@@ -1,8 +1,9 @@
 from unittest.mock import Mock
 import pytest
+from openpilot.starpilot.bluetooth import owner as bluetooth_owner
 from openpilot.starpilot.bluetooth.owner import BluetoothOwner, BluetoothRejected
 from openpilot.starpilot.bluetooth.radio_preference import RadioPreference
-from openpilot.starpilot.system.starport.bluetooth_bridge import SharedBluetoothOwner
+from openpilot.starpilot.system.starport.bluetooth_bridge import PhoneRoleBlueZ, SharedBluetoothOwner
 
 
 class FakeBlueZ:
@@ -470,6 +471,26 @@ def test_phone_class_recovery_failure_keeps_journal_and_retries(tmp_path):
   assert second.journal_path.exists()
   assert second.recover_phone_role() is True
   assert bluez.set_class.call_args_list == [((4, 5), {}), ((4, 5), {})]
+  assert not second.journal_path.exists()
+  second.close()
+
+
+def test_phone_class_crash_recovery_passes_btmgmt_the_shifted_minor_byte(tmp_path, monkeypatch):
+  calls = []
+  monkeypatch.setattr(bluetooth_owner.subprocess, 'run',
+                      lambda command, **_: calls.append(command) or Mock(returncode=0))
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  bluez.set_class = PhoneRoleBlueZ.set_class
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True,
+                                        selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF', phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  assert second.recover_phone_role() is True
+  assert calls == [['sudo', '-n', 'btmgmt', '--index', '0', 'class', '4', '20']]
   assert not second.journal_path.exists()
   second.close()
 

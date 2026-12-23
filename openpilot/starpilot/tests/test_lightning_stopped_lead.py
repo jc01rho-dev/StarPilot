@@ -5,10 +5,10 @@ import pytest
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR
-from openpilot.starpilot.car.ford.stopped_lead import (APPROACH_MAX_DECEL, APPROACH_MAX_GAP, APPROACH_RAMP_END, FINISH_DECEL, FINISH_RELEASE_JERK,
-                                                       FINISH_SPEED, FINISH_START, HANDOVER_APPLY_JERK, HANDOVER_BAND_DECEL, HANDOVER_GAP, HANDOVER_HOLD_SPEED,
-                                                       HANDOVER_MAX_DECEL, HANDOVER_RELEASE_JERK, HANDOVER_SPEED, HOLD_MARGIN,
-                                                       HOLD_RELEASE_LEAD_SPEED,
+from openpilot.starpilot.car.ford.stopped_lead import (APPROACH_MAX_DECEL, APPROACH_MAX_GAP, APPROACH_RAMP_END, FINISH_DECEL, FINISH_EXIT_SPEED,
+                                                       FINISH_RELEASE_JERK, FINISH_SPEED, FINISH_START, HANDOVER_APPLY_JERK, HANDOVER_BAND_DECEL,
+                                                       HANDOVER_GAP, HANDOVER_HOLD_SPEED, HANDOVER_MAX_DECEL, HANDOVER_RELEASE_JERK, HANDOVER_SPEED,
+                                                       HOLD_MARGIN, HOLD_RELEASE_LEAD_SPEED,
                                                        NUDGE_GAP, NUDGE_MARGIN, NUDGE_MAX_CLOSING, NUDGE_MAX_DECEL, NUDGE_MAX_SPEED,
                                                        NUDGE_MIN_BRAKE, NUDGE_WINDOW_NS, SOURCES,
                                                        RollingStoppedLead, StandstillStoppedLead, approach_decel, owner_for)
@@ -291,3 +291,188 @@ def test_approach_leaves_the_planner_alone(case):
             'too much': {'d_rel': 25., 'target': -2.2}}[case]
   outs, _, _, target = approach(**kwargs)
   assert all(out == target for out in outs[:10])
+
+
+def test_handover_yields_immediately_when_planner_braking_intensifies():
+  owner, sm = StandstillStoppedLead(STOP_DISTANCE), StopApproachFrame()
+  lead = sm['radarState'].leadOne
+  now, speed, d_rel = 1_000_000_000, HANDOVER_SPEED, 11.5
+  sm['carState'].vEgo, lead.dRel = 3., d_rel + 2.
+  stopped_sample(owner, sm, now_ns=now, target=-.85)
+  out = -.85
+  for _ in range(12):
+    now += int(PLAN_DT * 1e9)
+    sm.logMonoTime = dict.fromkeys(SOURCES, now)
+    sm['carState'].vEgo, lead.dRel = speed, d_rel
+    out, stopping = stopped_sample(owner, sm, now_ns=now, target=-.85)
+    assert not stopping
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
+  assert owner.handover is not None and out > -.7
+
+  for stronger in (-1.9, -1.9, -1.4):
+    now += int(PLAN_DT * 1e9)
+    sm.logMonoTime = dict.fromkeys(SOURCES, now)
+    sm['carState'].vEgo, lead.dRel = speed, d_rel
+    out, stopping = stopped_sample(owner, sm, now_ns=now, target=stronger)
+    assert out == stronger and not stopping and owner.handover is None
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
+
+  # Transient lead dropout, non-negative target, or >150ms timing gap must not clear handover_yielded before stop.
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo, lead.dRel, lead.present = HANDOVER_HOLD_SPEED, 11.5, False
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  lead.present = True
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=.1) == (.1, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  now += 250_000_000
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  # Low speed without actual standstill must not clear handover_yielded.
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo = FINISH_EXIT_SPEED
+  stopped_sample(owner, sm, now_ns=now, target=-.85)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo = HANDOVER_HOLD_SPEED
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].standstill, sm['carState'].vEgo = True, 0.
+  stopped_sample(owner, sm, now_ns=now, target=0.)
+  assert not owner.handover_yielded
+
+  sm['carState'].standstill = False
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo, lead.dRel = 3., 13.5
+  stopped_sample(owner, sm, now_ns=now, target=-.85)
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo, lead.dRel = HANDOVER_SPEED, 11.5
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover is not None
+
+
+def test_handover_yields_when_eased_approach_intensifies_and_skips_strong_entry():
+  owner, sm = StandstillStoppedLead(STOP_DISTANCE), StopApproachFrame()
+  lead = sm['radarState'].leadOne
+  now, speed, d_rel = 1_000_000_000, 10., 40.
+  target = -approach_decel(speed, d_rel - HANDOVER_GAP)
+  out = target
+  while speed > 2.0:
+    sm.logMonoTime = dict.fromkeys(SOURCES, now)
+    sm['carState'].vEgo, lead.dRel = speed, d_rel
+    out, _ = stopped_sample(owner, sm, now_ns=now, target=target)
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
+    target = max(target, out)
+    now += int(PLAN_DT * 1e9)
+  assert owner.handover is not None and out == pytest.approx(-HANDOVER_BAND_DECEL, abs=.06)
+  for _ in range(2):
+    sm.logMonoTime = dict.fromkeys(SOURCES, now)
+    sm['carState'].vEgo, lead.dRel = speed, d_rel
+    out, stopping = stopped_sample(owner, sm, now_ns=now, target=-1.5)
+    assert out == -1.5 and not stopping and owner.handover is None
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
+    now += int(PLAN_DT * 1e9)
+
+  fresh, sm_entry = StandstillStoppedLead(STOP_DISTANCE), StopApproachFrame()
+  sm_entry['carState'].vEgo, sm_entry['radarState'].leadOne.dRel = 3., 13.5
+  now = 1_000_000_000
+  stopped_sample(fresh, sm_entry, now_ns=now, target=-1.9)
+  for _ in range(3):
+    now += int(PLAN_DT * 1e9)
+    sm_entry.logMonoTime = dict.fromkeys(SOURCES, now)
+    sm_entry['carState'].vEgo, sm_entry['radarState'].leadOne.dRel = HANDOVER_HOLD_SPEED, 11.5
+    assert stopped_sample(fresh, sm_entry, now_ns=now, target=-1.9) == (-1.9, False)
+    assert fresh.handover is None
+
+
+def test_longitudinal_planner_lightning_handover_yields_to_stronger_braking():
+  from openpilot.cereal import messaging
+  from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.starpilot.conditional_mode.tests.test_projection import BOOT, MONO, serialized_scene
+  from openpilot.starpilot.longitudinal.tests.test_cem_green_release import CallerFrame
+
+  cp = params(CAR.FORD_F_150_LIGHTNING_MK1)
+  planner = LongitudinalPlanner(cp, init_v=3., init_a=-.85)
+  assert type(planner.ford_stop_approach) is StandstillStoppedLead
+  drive = MONO - 1_000_000_000
+  now, speed, d_rel = MONO, 3., 13.5
+
+  def step(desired_accel):
+    nonlocal now, speed, d_rel
+    stamp = now - 2_000_000
+    boot = BOOT + now - MONO
+    payloads = serialized_scene(stamp=boot - 2_000_000, speed=speed, horizon=40., standstill=False,
+                                lead_present=True, lead_distance=d_rel, lead_speed=0., lead_accel=0.,
+                                experimental_mode=True)
+    for name in ('modelV2', 'controlsState', 'selfdriveState', 'carControl', 'carState'):
+      event = messaging.new_message(name, valid=True)
+      setattr(event, name, payloads[name])
+      value = getattr(event, name)
+      if name == 'modelV2':
+        value.action.shouldStop = False
+        value.action.desiredAcceleration = desired_accel
+        value.orientationRate.z = [0.] * 33
+        value.meta.disengagePredictions.gasPressProbs = [1.] * 6
+      elif name == 'controlsState':
+        value.curvature = 0.
+        value.longControlState = LongCtrlState.pid
+      elif name == 'carControl':
+        value.orientationNED = [0.] * 3
+      elif name == 'carState':
+        value.vEgoRaw = speed
+        value.vCruise = 30.
+        value.gearShifter = 'drive'
+      payloads[name] = getattr(messaging.log_from_bytes(event.to_bytes()), name)
+    vehicle = messaging.new_message('vehicleParameters', valid=True)
+    payloads['vehicleParameters'] = messaging.log_from_bytes(vehicle.to_bytes()).vehicleParameters
+    sm = CallerFrame(payloads, stamp)
+    planner.update(sm, now_ns=now, drive_id=drive)
+    now += int(PLAN_DT * 1e9)
+    return float(planner.output_a_target)
+
+  step(-.85)
+  speed, d_rel = HANDOVER_SPEED, 11.5
+  out = -.85
+  for _ in range(12):
+    out = step(-.85)
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
+  assert planner.ford_stop_approach.handover is not None and out > -.7
+
+  for _ in range(2):
+    out = step(-1.9)
+    assert out == pytest.approx(-1.9)
+    assert planner.ford_stop_approach.handover is None
+    speed = max(speed + out * PLAN_DT, 0.)
+    d_rel -= speed * PLAN_DT
