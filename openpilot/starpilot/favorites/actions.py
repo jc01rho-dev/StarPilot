@@ -120,8 +120,9 @@ def saved_navigation_actions(owner, authorized):
   actions = {}
   for place in settings["favorites"]:
     key = NAVIGATE_TO + place["id"]
-    name = ''.join(char if char.isprintable() else ' ' for char in place["name"]).strip()[:32]
+    name = ''.join(char if char.isprintable() else ' ' for char in place["name"]).strip()
     prefix = place["label"].title() + ": " if "label" in place else ""
-    actions[key] = FavoriteAction(key, f"Go to {prefix}{name or 'Saved place'}", available=available, token=revision,
+    label = f"Go to {prefix}{name or 'Saved place'}"[:32].rstrip()
+    actions[key] = FavoriteAction(key, label, available=available, token=revision,
                                   invoke=lambda identity=place["id"]: navigate(identity), section="Navigation")
   return actions

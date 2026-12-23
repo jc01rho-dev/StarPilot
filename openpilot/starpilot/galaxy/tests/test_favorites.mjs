@@ -28,6 +28,25 @@ assert.equal(validFavorites({ ...snapshot(), slots: [] }), false)
 assert.equal(validFavorites({ ...snapshot(), editable: "yes" }), false)
 assert.equal(validFavorites({ ...snapshot(), states: [] }), false)
 const duplicate = snapshot(); duplicate.options.push(duplicate.options[0]); assert.equal(validFavorites(duplicate), false)
+const tooLong = snapshot(); tooLong.slots[0] = { enabled: true, show_onroad: true, key: BOOKMARK, label: "x".repeat(33) }; assert.equal(validFavorites(tooLong), false)
+
+const navKey = "__starpilot_controller_action__:navigate_to:home-place"
+const navLabel = "Go to Home: Downtown Central Sta"
+const navData = () => {
+  const data = snapshot()
+  data.options.push({ key: navKey, label: navLabel, kind: "action", section: "Navigation", available: false, reason: "Use on device" })
+  return data
+}
+const nav = fixture(); nav.feed.start(); await nav.reply(0, navData())
+nav.feed.update(0, { key: navKey })
+const navBody = JSON.parse(nav.requests[1].options.body)
+assert.equal(navBody.slots[0].label, navLabel)
+assert.ok(navBody.slots[0].label.length <= 32)
+const navSaved = { ...navData(), slots: navBody.slots, revision: "nav-saved" }
+assert.equal(validFavorites(navSaved), true)
+await nav.reply(1, navSaved)
+assert.equal(nav.feed.data.slots[0].key, navKey)
+assert.equal(nav.feed.data.slots[0].label, navLabel)
 
 const normal = fixture(); normal.feed.start(); await normal.reply(0)
 assert.equal(normal.requests[0].url, "./api/favorites/slots")
