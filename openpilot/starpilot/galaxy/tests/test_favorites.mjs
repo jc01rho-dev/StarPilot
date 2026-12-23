@@ -29,12 +29,16 @@ assert.equal(validFavorites({ ...snapshot(), editable: "yes" }), false)
 assert.equal(validFavorites({ ...snapshot(), states: [] }), false)
 const duplicate = snapshot(); duplicate.options.push(duplicate.options[0]); assert.equal(validFavorites(duplicate), false)
 const tooLong = snapshot(); tooLong.slots[0] = { enabled: true, show_onroad: true, key: BOOKMARK, label: "x".repeat(33) }; assert.equal(validFavorites(tooLong), false)
+const tooLongEmoji = snapshot(); tooLongEmoji.slots[0] = { enabled: true, show_onroad: true, key: BOOKMARK, label: "Go to " + "\u{1F697}".repeat(20) }; assert.equal(validFavorites(tooLongEmoji), false)
 
 const navKey = "__starpilot_controller_action__:navigate_to:home-place"
 const navLabel = "Go to Home: Downtown Central Sta"
+const emojiNavKey = "__starpilot_controller_action__:navigate_to:emoji-place"
+const emojiNavLabel = "Go to " + "\u{1F697}".repeat(13)
 const navData = () => {
   const data = snapshot()
   data.options.push({ key: navKey, label: navLabel, kind: "action", section: "Navigation", available: false, reason: "Use on device" })
+  data.options.push({ key: emojiNavKey, label: emojiNavLabel, kind: "action", section: "Navigation", available: false, reason: "Use on device" })
   return data
 }
 const nav = fixture(); nav.feed.start(); await nav.reply(0, navData())
@@ -47,6 +51,15 @@ assert.equal(validFavorites(navSaved), true)
 await nav.reply(1, navSaved)
 assert.equal(nav.feed.data.slots[0].key, navKey)
 assert.equal(nav.feed.data.slots[0].label, navLabel)
+nav.feed.update(1, { key: emojiNavKey })
+const emojiNavBody = JSON.parse(nav.requests[2].options.body)
+assert.equal(emojiNavBody.slots[1].label, emojiNavLabel)
+assert.equal(emojiNavBody.slots[1].label.length, 32)
+const emojiNavSaved = { ...navSaved, slots: emojiNavBody.slots, revision: "emoji-nav-saved" }
+assert.equal(validFavorites(emojiNavSaved), true)
+await nav.reply(2, emojiNavSaved)
+assert.equal(nav.feed.data.slots[1].key, emojiNavKey)
+assert.equal(nav.feed.data.slots[1].label, emojiNavLabel)
 
 const normal = fixture(); normal.feed.start(); await normal.reply(0)
 assert.equal(normal.requests[0].url, "./api/favorites/slots")
