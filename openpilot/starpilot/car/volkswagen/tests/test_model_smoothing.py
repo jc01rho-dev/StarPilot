@@ -52,6 +52,13 @@ def test_gateway_long_configured_safety_params_preserve_gearbox_contract(gearbox
   assert seconds(cp, load) == (.1 if gearbox == 'manual' else 0.)
 
 
+@pytest.mark.parametrize('non_manual_word', (0x49, 0x69))
+def test_non_manual_gateway_long_words_are_rejected_even_on_manual_cp(non_manual_word):
+  cp, load = setup('manual', alpha=True)
+  cp.safetyConfigs[-1].safetyParam = non_manual_word
+  assert seconds(cp, load) == 0.
+
+
 @pytest.mark.parametrize('veto', ('model', 'artifact', 'variant', 'fallback', 'missing', 'brand', 'passive', 'dashcam',
                                   'notCar', 'pq', 'mlb', 'meb', 'controller', 'gain', 'native', 'multiple'))
 def test_other_configurations_and_unqualified_model_are_unchanged(veto):
