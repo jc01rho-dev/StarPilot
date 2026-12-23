@@ -1,3 +1,4 @@
+import gc
 import os
 from typing import cast
 
@@ -173,6 +174,7 @@ def test_closing_a_router_leaves_no_descriptor_behind():
     theirs.close()
 
   cycle()  # anything allocated once is counted in the baseline
+  gc.collect()
   before = len(os.listdir("/proc/self/fd"))
   for _ in range(50):
     cycle()
