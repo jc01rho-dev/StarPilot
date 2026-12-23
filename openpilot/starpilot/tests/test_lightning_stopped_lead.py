@@ -319,6 +319,36 @@ def test_handover_yields_immediately_when_planner_braking_intensifies():
     speed = max(speed + out * PLAN_DT, 0.)
     d_rel -= speed * PLAN_DT
 
+  # Transient lead dropout, non-negative target, or >150ms timing gap must not clear handover_yielded before stop.
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo, lead.dRel, lead.present = HANDOVER_HOLD_SPEED, 11.5, False
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  lead.present = True
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=.1) == (.1, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  now += 250_000_000
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
   now += int(PLAN_DT * 1e9)
   sm.logMonoTime = dict.fromkeys(SOURCES, now)
   sm['carState'].standstill, sm['carState'].vEgo = True, 0.
