@@ -229,6 +229,7 @@ class SharedBluetoothOwner(BluetoothOwner):
     self._restore_visibility(client, data['path'], data['sender'], data['pairable'], data['discoverable'])
     original = data.get('device_class')
     if original is not None and client.adapter_identity()[::2] == (data['path'], data['sender']):
+      # set_class is BlueZ.set_device_class(major, minor), which shifts the 6-bit minor class left by 2 for btmgmt.
       if not client.set_class((original >> 8) & 0x1F, (original >> 2) & 0x3F):
         raise BluetoothRejected('Failed to restore Bluetooth adapter class')
     self.journal_path.unlink()
