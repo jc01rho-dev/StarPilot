@@ -258,6 +258,12 @@ def test_classic_family_actual_startup_cancel_and_manual_withdrawal(identity, mo
       patch_scope = monkeypatch.context()
       local = patch_scope.__enter__()
       try:
+        original_put_bool = card.params.put_bool
+
+        def put_bool_with_ready_barrier(key, value, block=False):
+          return original_put_bool(key, value, block=block or key == 'ControlsReady')
+
+        local.setattr(card.params, 'put_bool', put_bool_with_ready_barrier)
 
         def diagnostic_query(sender, receiver, bus, addresses, requests, responses):
           assert bus == 0 and addresses == [(0x7D0, None)]

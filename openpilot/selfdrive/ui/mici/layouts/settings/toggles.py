@@ -121,6 +121,7 @@ class TogglesLayoutMici(PagedActions):
     self._initial_cruise_speed.refresh()
 
     safe_mode = ui_state.params.get_bool("SafeMode")
+    self._personality_toggle.disabled_reason = "Personality selection is unavailable in Safe Mode."
     self._experimental_btn.set_enabled(not safe_mode)
     self._personality_toggle.set_enabled(not safe_mode)
     if safe_mode:
