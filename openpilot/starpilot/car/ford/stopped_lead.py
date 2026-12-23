@@ -22,6 +22,8 @@ NUDGE_MAX_SPEED = 3.
 NUDGE_GAP = 2.5
 NUDGE_MARGIN = 1.25
 NUDGE_MIN_BRAKE = .3
+NUDGE_MAX_DECEL = 1.3
+NUDGE_MAX_CLOSING = .6
 # Lightning friction blends in from ~2.3 m/s until regen ends at 0.8-1.3; easing in that band re-bites
 HANDOVER_SPEED = 2.8
 HANDOVER_HOLD_SPEED = 2.4
@@ -183,11 +185,13 @@ class RollingStoppedLead:
     return None
 
   def nudge_brake(self, lead, speed):
+    v_lead = float(lead.vLead)
     if (not lead.present or not lead.radar and lead.modelProb < MIN_MODEL_PROB or abs(lead.yRel) > MAX_LATERAL_OFFSET or
-        max(float(lead.vLead), 0.) > MAX_LEAD_SPEED or lead.dRel > self.stop_distance + HOLD_MARGIN):
+        v_lead > MAX_LEAD_SPEED or v_lead < -NUDGE_MAX_CLOSING or lead.dRel > self.stop_distance + HOLD_MARGIN):
       return None
     room = lead.dRel - NUDGE_GAP
-    return math.inf if room <= 0. else max(NUDGE_MIN_BRAKE, NUDGE_MARGIN * speed * speed / (2 * room))
+    closing = speed + max(-v_lead, 0.)
+    return math.inf if room <= 0. else max(NUDGE_MIN_BRAKE, NUDGE_MARGIN * closing * closing / (2 * room))
 
   def sample(self, sm, *, now_ns, drive_id, target, stopping, accel_min, active):
     try:
@@ -227,10 +231,12 @@ class RollingStoppedLead:
     elif speed > MAX_EGO_SPEED:
       self.rolling = True
     floor = None
-    if self.nudge and 0. < speed <= NUDGE_MAX_SPEED and 0 < now_ns - self.gas_ns <= NUDGE_WINDOW_NS:
-      brakes = [value for lead in leads if (value := self.nudge_brake(lead, speed)) is not None]
-      if brakes:
-        floor = -max(brakes)
+    if (self.nudge and 0. < speed <= NUDGE_MAX_SPEED and 0 < now_ns - self.gas_ns <= NUDGE_WINDOW_NS and
+        -NUDGE_MAX_DECEL <= target < 0.):
+      present = [lead for lead in leads if lead.present]
+      nearest = min(present, key=lambda candidate: float(candidate.dRel)) if present else None
+      if nearest is not None and (brake := self.nudge_brake(nearest, speed)) is not None:
+        floor = -brake
     self.holding = not self.rolling and speed <= MAX_EGO_SPEED and any(self.hold(lead) for lead in leads)
     if self.holding:
       return (min(target, 0.) if floor is None else max(min(target, 0.), floor)), True

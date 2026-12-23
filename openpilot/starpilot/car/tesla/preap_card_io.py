@@ -16,6 +16,7 @@ import threading
 import time
 
 PREIMPORT = (
+  'opendbc.car.hyundai.radar_interface',
   'opendbc.car',
   'opendbc.car.carlog',
   'opendbc.car.chrysler.aol_contract',

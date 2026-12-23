@@ -231,6 +231,7 @@ def test_comma_speaker_mute_silences_output_while_advancing_cursor_and_native_ga
   assert commands[-1][4] > 0.0
 
   for alert, alert_type in ((immediate, "controlsMismatch/immediateDisable"),
+                            (immediate, "commIssue/immediateDisable"),
                             (immediate, "driverDistracted3/permanent"), (soft, "fcw/permanent")):
     daemon.get_audible_alert(WarningState(alert, alert_type))
     assert daemon.alert_volume_key(alert) is None

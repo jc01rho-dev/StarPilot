@@ -28,7 +28,8 @@ from openpilot.starpilot.gps.source import observation as gps_observation
 
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import Events, ET, Alert, EngagementAlert, Priority as AlertPriority, get_nda_camera_warning_policy
+from openpilot.selfdrive.selfdrived.events import (Events, ET, EVENT_NAME, Alert, EngagementAlert, ImmediateDisableAlert,
+                                                   Priority as AlertPriority, get_nda_camera_warning_policy)
 from openpilot.selfdrive.road_speed_limiter import SpeedLimiter
 from openpilot.common.constants import CV
 from openpilot.selfdrive.selfdrived.bookmarks import BookmarkCounter
@@ -1339,12 +1340,17 @@ class SelfdriveD:
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 soft_disable_time, pers])
     self._append_aol_steer_limit_alert(CS, alerts)
-    if (getattr(self, 'aol_lag_takeover_alert', False) or getattr(self, 'aol_native_takeover_alert', False)) and \
-       not self.events.contains(ET.IMMEDIATE_DISABLE):
+    if getattr(self, 'aol_lag_takeover_alert', False) and not self.events.contains(ET.IMMEDIATE_DISABLE):
       lag = Events(self.events.event_rules)
-      lag.add(EventName.selfdrivedLagging if self.aol_lag_takeover_alert else EventName.commIssue)
+      lag.add(EventName.selfdrivedLagging)
       # Steering is already withdrawn, irrespective of any old ordinary timer.
       alerts.extend(lag.create_alerts([ET.SOFT_DISABLE], [self.CP, CS, self.sm, self.is_metric, 0, pers]))
+    elif getattr(self, 'aol_native_takeover_alert', False) and not self.events.contains(ET.IMMEDIATE_DISABLE):
+      # Both requested axes are already withdrawn; classify as immediate disable so WarningImmediateVolume=0 cannot mute it.
+      alert = ImmediateDisableAlert("Communication Issue Between Processes")
+      alert.alert_type = f"{EVENT_NAME[EventName.commIssue]}/{ET.IMMEDIATE_DISABLE}"
+      alert.event_type = ET.IMMEDIATE_DISABLE
+      alerts.append(alert)
     if (getattr(self, 'aol_soft_takeover_alert', False) and
         not getattr(self, 'aol_lag_takeover_alert', False) and not getattr(self, 'aol_native_takeover_alert', False) and
         not self.events.contains(ET.IMMEDIATE_DISABLE)):

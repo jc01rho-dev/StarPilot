@@ -416,9 +416,9 @@ def test_projection_phone_class_is_journaled_and_restored_after_a_crash(tmp_path
   phone.acquire.assert_called_once_with(phone_class=True)
   lease.process_lock.close()
   second = owner(tmp_path, state, bluez)
-  second.set_class = Mock(return_value=True)
+  bluez.set_class = Mock(return_value=True)
   assert second.recover_phone_role() is True
-  second.set_class.assert_called_once_with(4, 5)
+  bluez.set_class.assert_called_once_with(4, 5)
   second.close()
 
 
@@ -432,9 +432,9 @@ def test_pairing_window_phone_class_is_journaled_and_restored_after_a_crash(tmp_
   phone.acquire.assert_called_once_with(phone_class=True)
   lease.process_lock.close()
   second = owner(tmp_path, state, bluez)
-  second.set_class = Mock(return_value=True)
+  bluez.set_class = Mock(return_value=True)
   assert second.recover_phone_role() is True
-  second.set_class.assert_called_once_with(4, 5)
+  bluez.set_class.assert_called_once_with(4, 5)
   second.close()
 
 
@@ -448,9 +448,29 @@ def test_projection_without_phone_class_keeps_the_old_journal(tmp_path):
   phone.acquire.assert_called_once_with(phone_class=False)
   lease.process_lock.close()
   second = owner(tmp_path, state, bluez)
-  second.set_class = Mock(return_value=True)
+  bluez.set_class = Mock(return_value=True)
   assert second.recover_phone_role() is True
-  second.set_class.assert_not_called()
+  bluez.set_class.assert_not_called()
+  second.close()
+
+
+def test_phone_class_recovery_failure_keeps_journal_and_retries(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True,
+                                        selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF', phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  bluez.set_class = Mock(side_effect=[False, True])
+  with pytest.raises(BluetoothRejected, match='adapter class'):
+    second.recover_phone_role()
+  assert second.journal_path.exists()
+  assert second.recover_phone_role() is True
+  assert bluez.set_class.call_args_list == [((4, 5), {}), ((4, 5), {})]
+  assert not second.journal_path.exists()
   second.close()
 
 

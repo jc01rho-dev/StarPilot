@@ -9,7 +9,8 @@ from openpilot.starpilot.car.ford.stopped_lead import (APPROACH_MAX_DECEL, APPRO
                                                        FINISH_SPEED, FINISH_START, HANDOVER_APPLY_JERK, HANDOVER_BAND_DECEL, HANDOVER_GAP, HANDOVER_HOLD_SPEED,
                                                        HANDOVER_MAX_DECEL, HANDOVER_RELEASE_JERK, HANDOVER_SPEED, HOLD_MARGIN,
                                                        HOLD_RELEASE_LEAD_SPEED,
-                                                       NUDGE_GAP, NUDGE_MAX_SPEED, NUDGE_MIN_BRAKE, NUDGE_WINDOW_NS, SOURCES,
+                                                       NUDGE_GAP, NUDGE_MARGIN, NUDGE_MAX_CLOSING, NUDGE_MAX_DECEL, NUDGE_MAX_SPEED,
+                                                       NUDGE_MIN_BRAKE, NUDGE_WINDOW_NS, SOURCES,
                                                        RollingStoppedLead, StandstillStoppedLead, approach_decel, owner_for)
 from openpilot.starpilot.tests.test_ford_release_long_preferences import StopApproachFrame, stopped_sample
 
@@ -82,16 +83,18 @@ def test_held_stop_waits_for_a_creeping_lead_to_really_leave():
   assert stopped_sample(owner, sm, target=.1) == (.1, False)
 
 
-def released_nudge(owner_cls=StandstillStoppedLead, d_rel=4.5, v_lead=0., speed=.8, after_ns=500_000_000, nudge=True):
+def released_nudge(owner_cls=StandstillStoppedLead, d_rel=4.5, v_lead=0., speed=.8, after_ns=500_000_000, nudge=True, target=-.85, lead_two=None):
   from openpilot.starpilot.car.ford.stopped_lead import SOURCES
   owner, sm = owner_cls(STOP_DISTANCE, nudge=nudge), StopApproachFrame()
   sm['radarState'].leadOne.dRel, sm['radarState'].leadOne.vLead = d_rel, v_lead
+  if lead_two is not None:
+    sm['radarState'].leadTwo = SimpleNamespace(present=True, radar=True, modelProb=1., yRel=0., **lead_two)
   sm['carState'].vEgo, sm['carState'].gasPressed = speed, True
   stopped_sample(owner, sm)
   sm['carState'].gasPressed = False
   now = 1_000_000_000 + after_ns
   sm.logMonoTime = dict.fromkeys(SOURCES, now)
-  return stopped_sample(owner, sm, now_ns=now, target=-.85)
+  return stopped_sample(owner, sm, now_ns=now, target=target)
 
 
 def test_gas_nudge_behind_a_stopped_lead_brakes_only_for_the_room_left():
@@ -111,6 +114,22 @@ def test_gas_nudge_softening_never_applies_outside_its_case(case):
             'lead moving': {'v_lead': 1.}, 'needs more': {'speed': 2.5, 'd_rel': 4.},
             'too fast': {'speed': NUDGE_MAX_SPEED + .1}, 'not enabled': {'nudge': False}}[case]
   assert released_nudge(**kwargs)[0] == -.85
+
+
+@pytest.mark.parametrize('owner_cls', [RollingStoppedLead, StandstillStoppedLead])
+@pytest.mark.parametrize('speed', [.4, .8])
+@pytest.mark.parametrize('target', [-NUDGE_MAX_DECEL - .1, -2., -2.5])
+def test_gas_nudge_never_softens_strong_or_emergency_braking(owner_cls, speed, target):
+  out, stopping = released_nudge(owner_cls=owner_cls, speed=speed, target=target)
+  assert out == target
+  assert stopping is (owner_cls is StandstillStoppedLead and speed <= .5)
+
+
+def test_gas_nudge_respects_closing_lead_and_closer_non_stopped_lead():
+  assert released_nudge(v_lead=-NUDGE_MAX_CLOSING - .1)[0] == -.85
+  assert released_nudge(d_rel=3.5, v_lead=1., lead_two={'dRel': 4.5, 'vLead': 0.})[0] == -.85
+  expected_closing = -NUDGE_MARGIN * (.8 + .4) ** 2 / (2 * (4.5 - NUDGE_GAP))
+  assert released_nudge(v_lead=-.4)[0] == pytest.approx(expected_closing)
 
 
 def test_mache_standstill_behavior_is_unchanged():
