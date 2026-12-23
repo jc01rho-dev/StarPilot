@@ -27,7 +27,7 @@ def params(alternate):
 class StockParserTests(unittest.TestCase):
   def host(self, cp):
     cs = CarState(cp)
-    ci = SimpleNamespace(CS=cs, CP=cp, can_parsers=cs.get_can_parsers(cp), v_ego_cluster_seen=False)
+    ci = SimpleNamespace(CS=cs, CP=cp, can_parsers=cs.get_can_parsers(cp), v_ego_cluster_seen=False, brake_light_reader=None)
     ci.update = lambda frames: CarInterfaceBase.update(ci, frames)
     ci.update([])  # register every lazy field the real CarState consumes
     return ci
@@ -43,10 +43,14 @@ class StockParserTests(unittest.TestCase):
           if state.name in omit or (state.ignore_alive and not (state.name == 'CRUISE_BUTTONS_ALT' and alt_units is not None)):
             continue
           values = {'COUNTER': index % (16 if state.name == 'CRUISE_BUTTONS' else 256)} if any(signal.name == 'COUNTER' for signal in state.signals) else {}
-          if state.name == 'ACCELERATOR': values.update(GEAR=5)
-          elif state.name == 'DOORS_SEATBELTS': values.update(DRIVER_SEATBELT=1)
-          elif state.name == 'SCC_CONTROL': values.update(ACCMode=1, VSetDis=60)
-          elif state.name == 'CRUISE_BUTTONS_ALT': values.update(DISTANCE_UNIT=alt_units)
+          if state.name == 'ACCELERATOR':
+            values.update(GEAR=5)
+          elif state.name == 'DOORS_SEATBELTS':
+            values.update(DRIVER_SEATBELT=1)
+          elif state.name == 'SCC_CONTROL':
+            values.update(ACCMode=1, VSetDis=60)
+          elif state.name == 'CRUISE_BUTTONS_ALT':
+            values.update(DISTANCE_UNIT=alt_units)
           frame = packer.make_can_msg(state.name, parser.bus, values)
           frames.append((frame[0], frame[1], frame[2]))
       out = ci.update([(ci.test_time_ns, frames)])
