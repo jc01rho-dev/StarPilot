@@ -248,7 +248,7 @@ class EnhancedStopRuntime:
                         bool(car.leftBlinker or car.rightBlinker), float(car.steeringAngleDeg), resume_requested=resume_requested,
                         perception_available=perception_available,
                         invalid_launch_path=bool(car.standstill and self.policy.forcing and horizon is None and
-                                                 not model.action.shouldStop and len(model.position.x) and
+                                                 not model.action.shouldStop and
                                                  standstill_clear_horizon(model) is None),
                         sign=dashboard_sign or vision_fresh,
                         dashboard_sign=dashboard_sign, vision_distance_m=vision_distance, always_hold=self.always_hold,

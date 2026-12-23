@@ -47,7 +47,6 @@ def aol_in_control(intent, alive, axes, waiting=False) -> bool:
   return any(axes)
 
 
-@functools.cache
 def drop_comma_copy(root, sha256) -> bool:
   """Delete the comma's downloaded ONNX for this model, if it has one."""
   from openpilot.starpilot.models.jetlink_catalog import SHA

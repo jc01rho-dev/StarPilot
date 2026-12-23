@@ -5,8 +5,8 @@ import time
 from typing import Protocol
 
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsState
-from openpilot.starpilot.ui.models_state import (big_none_label, model_block_reason, model_action_allowed, model_catalog_rows, model_needs_gpu, model_request,
-                                                model_display_text as _display_text)
+from openpilot.starpilot.ui.models_state import (big_none_label, find_model, model_block_reason, model_action_allowed, model_catalog_rows, model_needs_gpu,
+                                                model_request, model_display_text as _display_text)
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.starpilot.ui.umbra.menu_rows import ReadingPage as NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
@@ -116,8 +116,8 @@ class ModelsCompact:
              _grey_card("model selection", "takes effect at the next start")]
     for profile, field in (("small", "activeSmallModel"), ("big", "activeBigModel")):
       mid = data.get(field, "")
-      label = next((m.get("label", mid) for m in data["models"] if m["value"] == mid),
-                   mid or (big_none_label(data).lower() if profile == "big" else "none — always use small"))
+      selected = find_model(data, mid)
+      label = selected.get("label", mid) if selected is not None else (mid or (big_none_label(data).lower() if profile == "big" else "none — always use small"))
       cards.append(self._button(f"active {profile}", label, lambda p=profile: self.open("catalog", p),
                                 data.get("capabilities", {}).get("select") is True and not data.get("randomizer"),
                                 lambda p=profile: model_block_reason(data, "active", profile=p)))
@@ -149,11 +149,13 @@ class ModelsCompact:
     rows = model_catalog_rows(data, page.sort_mode, profile, installed_only=bool(profile))
     def make_card(model):
       mid = model["value"]
-      tags = ["runs over jetlink" if jetlink else "installed" if model.get("installed") else
+      is_jetson = bool(model.get("jetson"))
+      tags = ["runs over jetlink" if jetlink or is_jetson and model.get("selectable") else
+              "jetlink off" if is_jetson else "installed" if model.get("installed") else
               model.get("unavailableReason", "download required")]
       if model.get("blacklisted"):
         tags.append("excluded from randomizer")
-      tags.append("chestnut" if model.get("requiresGpu") else "small")
+      tags.append("jetson" if is_jetson else "chestnut" if model.get("requiresGpu") else "small")
       if model.get("userFavorite"):
         tags.append("your favorite")
       if model.get("communityFavorite"):
@@ -172,11 +174,12 @@ class ModelsCompact:
     return cards
 
   def _details(self, page: _ModelsPage, data: dict) -> list:
-    model = next((m for m in data["models"] if m["value"] == page.model_id), None)
+    model = find_model(data, page.model_id)
     if model is None:
       return [_grey_card("model unavailable", "return to the catalog")]
     label, mid = model.get("label", page.model_id), page.model_id
-    cards = [_grey_card(label.lower(), ("chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")),
+    is_jetson = bool(model.get("jetson"))
+    cards = [_grey_card(label.lower(), ("jetson · jetlink" if is_jetson else "chestnut · external gpu" if model.get("requiresGpu") else "small · on-device")),
              _grey_card("model details", f"{mid} · version {model.get('version', '?')} · {model.get('released', '')}".lower())]
     if model.get("unavailableReason"):
       cards.append(_grey_card("availability", model["unavailableReason"].lower()))
@@ -186,18 +189,19 @@ class ModelsCompact:
     cards.append(self._button("remove favorite" if favorite else "add favorite", "your favorites", lambda: self._action(page, "preferences", mid),
                               model_action_allowed(data, "preferences", model),
                               lambda: model_block_reason(data, "preferences", model)))
-    cards.append(self._button("include in randomizer" if model.get("blacklisted") else "exclude from randomizer", "random selection only",
-                              lambda: self._action(page, "exclusion", mid), model_action_allowed(data, "exclusion", model),
-                              lambda: model_block_reason(data, "exclusion", model)))
+    if not model.get("jetsonOnly"):
+      cards.append(self._button("include in randomizer" if model.get("blacklisted") else "exclude from randomizer", "random selection only",
+                                lambda: self._action(page, "exclusion", mid), model_action_allowed(data, "exclusion", model),
+                                lambda: model_block_reason(data, "exclusion", model)))
+    for profile in ("small", "big"):
+      if model_action_allowed(data, "active", model, profile):
+        cards.append(self._button(f"set active {profile}", "next start", lambda p=profile: self._action(page, "active", mid, p)))
     if model.get("installed"):
-      for profile in ("small", "big"):
-        if model_action_allowed(data, "active", model, profile):
-          cards.append(self._button(f"set active {profile}", "next start", lambda p=profile: self._action(page, "active", mid, p)))
-      if not model.get("builtin"):
+      if not model.get("builtin") and model.get("deletable") is not False:
         cards.append(self._button("delete model", "remove local files", lambda: self._action(page, "delete", mid),
                                   model_action_allowed(data, "delete", model),
                                   lambda: model_block_reason(data, "delete", model)))
-    else:
+    elif not model.get("jetsonOnly"):
       cards.append(self._button("download model", "download does not activate", lambda: self._action(page, "download", mid),
                                 model_action_allowed(data, "download", model),
                                 lambda: model_block_reason(data, "download", model)))
@@ -212,7 +216,7 @@ class ModelsCompact:
     if gui_app.get_active_widget() is not page:
       return
     data = self._snapshot(action=True)
-    model = next((m for m in data["models"] if m["value"] == model_id), None) if data else None
+    model = find_model(data, model_id) if data else None
     needs_gpu = bool(data) and model_needs_gpu(data, action, model)
     request = model_request(data, action, model_id, profile, allow_gpu=needs_gpu and confirmed) if data else None
     if request is None:

@@ -83,6 +83,18 @@ def big_none_label(data: dict) -> str:
   return str(data.get("bigNoneLabel") or "None — always use Active Small")
 
 
+def all_models(data: dict) -> tuple[dict, ...]:
+  models = data.get("models", ())
+  jetson = data.get("jetsonModels", ())
+  combined = [m for m in (models if isinstance(models, (list, tuple)) else ()) if isinstance(m, dict) and isinstance(m.get("value"), str)]
+  combined.extend(m for m in (jetson if isinstance(jetson, (list, tuple)) else ()) if isinstance(m, dict) and isinstance(m.get("value"), str))
+  return tuple(combined)
+
+
+def find_model(data: dict, model_id: str) -> dict | None:
+  return next((m for m in all_models(data) if m.get("value") == model_id), None) if model_id else None
+
+
 def model_action_allowed(data: dict, action: str, model: dict | None = None, profile: str = "") -> bool:
   capability = {"active": "select", "preferences": "favorites", "download_all": "downloadAll", "refresh_manifest": "refresh",
                 "exclusion": "exclusions"}.get(action, action)
@@ -109,7 +121,7 @@ def model_action_allowed(data: dict, action: str, model: dict | None = None, pro
   if action == "randomizer":
     return True
   if action == "exclusion":
-    return model is not None
+    return model is not None and not model.get("jetsonOnly")
   return action == "preferences" or action == "refresh_manifest" and not data.get("downloading")
 
 
@@ -131,7 +143,7 @@ def model_block_reason(data: dict, action: str, model: dict | None = None, profi
 
 
 def model_catalog_rows(data: dict, sort_mode: str = "date", profile: str = "", installed_only: bool = False) -> list[dict]:
-  rows = [m for m in data.get("models", ()) if isinstance(m, dict) and isinstance(m.get("value"), str) and
+  rows = [m for m in all_models(data) if
           (not profile or model_fits_profile(m, profile)) and
           (not installed_only or m.get("selectable") is True)]
   if sort_mode == "favorites":
@@ -171,9 +183,9 @@ def model_buttons(data: dict, model: dict, profile: str = "") -> tuple[tuple[str
   profile = profile or ("big" if model.get("requiresGpu") else "small")
   buttons = []
   if model["value"]:
-    if not model.get("builtin") and (model.get("installed") or model.get("partial")):
+    if not model.get("builtin") and model.get("deletable") is not False and (model.get("installed") or model.get("partial")):
       buttons.append(("Delete", "delete", ""))
-    if data.get("randomizer"):  # exclusions only matter while the randomizer picks
+    if data.get("randomizer") and not model.get("jetsonOnly"):  # exclusions only matter while the randomizer picks
       buttons.append(("Skipped" if model.get("blacklisted") else "Skip", "exclusion", ""))
     buttons.append(("Favorited" if model.get("userFavorite") else "Favorite", "preferences", ""))
   main = _main_button(data, model, profile)
@@ -191,7 +203,7 @@ def model_row_intent(data: dict, page: str, key: str, index: int) -> tuple[str, 
   elif key.startswith("model:"):
     mid = key.split(":", 1)[1]
     profile = page.split(":", 2)[2] if page.startswith("models:pick:") else ""
-    model = {"value": "", "selectable": True} if not mid else next((m for m in data.get("models", ()) if m.get("value") == mid), None)
+    model = {"value": "", "selectable": True} if not mid else find_model(data, mid)
     if model is None or not mid and profile != "big":
       return None
     buttons = model_buttons(data, model, profile)
@@ -207,10 +219,14 @@ def _model_row(data: dict, model: dict, profile: str = "") -> FeatureRow:
   buttons = model_buttons(data, model, profile)
   mid = model["value"]
   main = buttons[-1][0] if buttons else ""
+  jetson = model.get("jetson")
   status = ("Active" if main == "Active" else "Downloading" if main == "Cancel" else
-            "" if not mid else "Installed" if model.get("installed") else model.get("unavailableReason") or "Download required")
+            "" if not mid else
+            ("On Jetson" if isinstance(jetson, dict) and jetson.get("where") == "jetson" else "Jetson") if jetson and model.get("selectable") else
+            "Jetlink off" if jetson else
+            "Installed" if model.get("installed") else model.get("unavailableReason") or "Download required")
   size = model.get("artifactSize", 0)
-  tags = ("Chestnut" if model.get("requiresGpu") else "Small", model.get("version", ""), model.get("released", ""),
+  tags = ("Jetson" if jetson else "Chestnut" if model.get("requiresGpu") else "Small", model.get("version", ""), model.get("released", ""),
           f"{size / 1e6:.0f} MB" if size and not model.get("installed") else "", "Community pick" if model.get("communityFavorite") else "")
   return FeatureRow(f"model:{mid}", _name(model), status, reason=", ".join(_plain(t) for t in tags if t),
                     action_reasons=tuple(model_block_reason(data, action, model, p) for _, action, p in buttons),
@@ -239,14 +255,14 @@ def model_needs_gpu(data: dict, action: str, model: dict | None) -> bool:
 
 
 def model_request(data: dict, action: str, model_id: str = "", profile: str = "", allow_gpu: bool = False) -> tuple[str, dict] | None:
-  model = next((m for m in data.get("models", ()) if m.get("value") == model_id), None) if model_id else None
+  model = find_model(data, model_id)
   if model_id and model is None or not model_action_allowed(data, action, model, profile):
     return None
   if action == "active":
     return action, {"profile": profile, "model": model_id}
   if action == "preferences":
     saved = data.get("userFavorites")
-    favorites = [v for v in (saved if isinstance(saved, list) else [m["value"] for m in data["models"] if m.get("userFavorite")]) if v != model_id]
+    favorites = [v for v in (saved if isinstance(saved, list) else [m["value"] for m in all_models(data) if m.get("userFavorite")]) if v != model_id]
     if model and not model.get("userFavorite"):
       favorites.append(model_id)
     return action, {"userFavorites": favorites}
@@ -270,8 +286,8 @@ def model_manager_rows(data: dict) -> tuple[FeatureRow, ...]:
   names, buttons = [], []
   for profile, field in (("small", "activeSmallModel"), ("big", "activeBigModel")):
     mid = data.get(field, "")
-    name = next((_name(m) for m in data.get("models", ()) if m.get("value") == mid),
-                mid or (_plain(big_none_label(data)) if data.get("jetlinkBig") else "None"))
+    selected = find_model(data, mid)
+    name = _name(selected) if selected is not None else (mid or (_plain(big_none_label(data)) if data.get("jetlinkBig") else "None"))
     names.append(f"{profile.title()}: {name}")
     buttons.append((profile.title(), data.get("capabilities", {}).get("select") is True and
                     not (profile == "big" and data.get("jetlinkBig") and data.get("isOnroad") is not False) and
