@@ -5,10 +5,10 @@ import pytest
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR
-from openpilot.starpilot.car.ford.stopped_lead import (APPROACH_MAX_DECEL, APPROACH_MAX_GAP, APPROACH_RAMP_END, FINISH_DECEL, FINISH_RELEASE_JERK,
-                                                       FINISH_SPEED, FINISH_START, HANDOVER_APPLY_JERK, HANDOVER_BAND_DECEL, HANDOVER_GAP, HANDOVER_HOLD_SPEED,
-                                                       HANDOVER_MAX_DECEL, HANDOVER_RELEASE_JERK, HANDOVER_SPEED, HOLD_MARGIN,
-                                                       HOLD_RELEASE_LEAD_SPEED,
+from openpilot.starpilot.car.ford.stopped_lead import (APPROACH_MAX_DECEL, APPROACH_MAX_GAP, APPROACH_RAMP_END, FINISH_DECEL, FINISH_EXIT_SPEED,
+                                                       FINISH_RELEASE_JERK, FINISH_SPEED, FINISH_START, HANDOVER_APPLY_JERK, HANDOVER_BAND_DECEL,
+                                                       HANDOVER_GAP, HANDOVER_HOLD_SPEED, HANDOVER_MAX_DECEL, HANDOVER_RELEASE_JERK, HANDOVER_SPEED,
+                                                       HOLD_MARGIN, HOLD_RELEASE_LEAD_SPEED,
                                                        NUDGE_GAP, NUDGE_MARGIN, NUDGE_MAX_CLOSING, NUDGE_MAX_DECEL, NUDGE_MAX_SPEED,
                                                        NUDGE_MIN_BRAKE, NUDGE_WINDOW_NS, SOURCES,
                                                        RollingStoppedLead, StandstillStoppedLead, approach_decel, owner_for)
@@ -346,6 +346,18 @@ def test_handover_yields_immediately_when_planner_braking_intensifies():
   assert owner.handover_yielded and owner.handover is None
   now += int(PLAN_DT * 1e9)
   sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
+  assert owner.handover_yielded and owner.handover is None
+
+  # Low speed without actual standstill must not clear handover_yielded.
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo = FINISH_EXIT_SPEED
+  stopped_sample(owner, sm, now_ns=now, target=-.85)
+  assert owner.handover_yielded and owner.handover is None
+  now += int(PLAN_DT * 1e9)
+  sm.logMonoTime = dict.fromkeys(SOURCES, now)
+  sm['carState'].vEgo = HANDOVER_HOLD_SPEED
   assert stopped_sample(owner, sm, now_ns=now, target=-.85) == (-.85, False)
   assert owner.handover_yielded and owner.handover is None
 

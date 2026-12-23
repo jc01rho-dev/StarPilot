@@ -261,7 +261,7 @@ class StandstillStoppedLead(RollingStoppedLead):
     self.handover_yielded = False
 
   def limit(self, car, leads, now_ns, speed, target, stopping, accel_min):
-    if car.standstill or speed <= FINISH_EXIT_SPEED:
+    if car.standstill:
       self.handover = None
       self.handover_yielded = False
     return super().limit(car, leads, now_ns, speed, target, stopping, accel_min)
