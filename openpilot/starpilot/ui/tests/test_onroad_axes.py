@@ -406,7 +406,7 @@ class TestOnroadAxes(unittest.TestCase):
     self.ui.sm.put('longitudinalPlan', NS(aTarget=-0.5, hasLead=True, shouldStop=False, longitudinalPlanSource='lead0'))
     slowing = self.state(True, True)
     self.assertEqual(slowing.e2e_slowdown, 'Lead vehicle')
-    self.assertEqual(driving_mode_description(slowing), 'E2E · Lead vehicle')
+    self.assertEqual(driving_mode_description(slowing), 'Slowing Down')
     from openpilot.starpilot.ui.onroad_cem_gauge import IndicatorType, gauge_data
     gauge = gauge_data(slowing)
     assert gauge is not None
@@ -665,7 +665,7 @@ class TestOnroadAxes(unittest.TestCase):
     state = self.state(True, True)
     self.assertTrue(state.extra_boost_active)
     self.assertEqual(rgba(axis_status_color(state)), rgba(axis_status_color(replace(state, extra_boost_active=False))))
-    self.assertEqual(driving_mode_description(state), "E2E · Boost")
+    self.assertEqual(driving_mode_description(state), "Boosting")
     gauge = gauge_data(state)
     assert gauge is not None
     self.assertEqual(gauge.text, 'BOOST')
@@ -706,7 +706,7 @@ class TestOnroadAxes(unittest.TestCase):
     self.assertEqual(sidebar._cue_name(replace(state, conditional_configured=ModeChoice.CEM)), 'chill')
     self.assertEqual(sidebar._cue_name(replace(state, e2e_selected=False)), 'chill')
 
-  def test_saved_mode_owns_the_resting_moon_when_live_mode_disagrees(self):
+  def test_saved_mode_selects_resting_sidebar_cue(self):
     sidebar = MiciSidebarWidgets(Mock())
     for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
                                        (ModeChoice.STOCK, False, 'chill'),
@@ -845,10 +845,10 @@ class TestOnroadAxes(unittest.TestCase):
 
     base = self.state(True, True)
     for changes, expected in [
-      ({}, 'ACC - Chill'),
+      ({}, 'Cruising'),
       ({'experimental_enabled': True}, 'ACC - End to End'),
       ({'longitudinal_active': False}, 'Always On Lateral'),
-      ({'lateral_active': False}, 'ACC - Chill'),
+      ({'lateral_active': False}, 'Speed Control Only'),
       ({'switchback_mode': True, 'traffic_mode': True}, 'Switchback Mode'),
       ({'traffic_mode': True, 'experimental_enabled': True}, 'Traffic Mode'),
       ({'longitudinal_overridden': True}, 'ACC - Override'),
@@ -861,9 +861,11 @@ class TestOnroadAxes(unittest.TestCase):
         self.assertEqual(driving_mode_description(replace(base, **changes)), expected)
     stop = ConditionalDisplay(ModeChoice.CEM, True, 'cem_stop', 8, 'test', 1)
     chill = replace(stop, effective_experimental=False, reason='manual_chill')
-    self.assertEqual(driving_mode_description(replace(base, conditional_effective=stop)), 'ACC - End to End')
-    self.assertEqual(driving_mode_description(replace(base, experimental_enabled=True, conditional_effective=chill)), 'ACC - Chill')
-    self.assertEqual(driving_mode_description(replace(base, traffic_mode=True, conditional_effective=stop)), 'Traffic Mode')
+    self.assertEqual(driving_mode_description(replace(base, conditional_effective=stop)), 'Slowing Down')
+    low_speed = replace(stop, reason='cem_speed')
+    self.assertEqual(driving_mode_description(replace(base, conditional_effective=low_speed)), 'ACC - End to End')
+    self.assertEqual(driving_mode_description(replace(base, experimental_enabled=True, conditional_effective=chill)), 'Cruising')
+    self.assertEqual(driving_mode_description(replace(base, traffic_mode=True, conditional_effective=stop)), 'Slowing Down')
 
   def test_mode_widget_is_optional_and_yields_to_alerts(self):
     from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert
@@ -1070,6 +1072,20 @@ class TestOnroadAxes(unittest.TestCase):
     self.ui.sm['carState'].cruiseState.enabled = True
     self.ui.sm.logMonoTime['carState'] = NOW - 300_000_000
     self.assertFalse(self.state(True, False).stock_cruise_active)
+
+  def test_saved_mode_owns_the_resting_moon_when_live_mode_disagrees(self):
+    sidebar = MiciSidebarWidgets(Mock())
+    for choice, baseline, expected in ((ModeChoice.STOCK, True, 'gibbous'),
+                                       (ModeChoice.STOCK, False, 'chill'),
+                                       (ModeChoice.CEM, True, 'chill')):
+      self.ui.params.put('ConditionalModeConfig', json.loads(encode_preferences(SavedPreferences(mode=choice))), block=True)
+      self.ui.params.put_bool('ExperimentalMode', baseline, block=True)
+      self.adapter._conditional_read_ns = None
+      for gear in ('drive', 'reverse'):
+        self.ui.sm['carState'].gearShifter = gear
+        for live in (False, True):
+          self.ui.sm['selfdriveState'].experimentalMode = live
+          self.assertEqual(sidebar._cue_name(self.state(False, False)), expected, (choice, baseline, gear, live))
 
 
 if __name__ == "__main__":

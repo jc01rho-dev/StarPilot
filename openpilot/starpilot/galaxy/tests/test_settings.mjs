@@ -11,7 +11,7 @@ function fixture() {
   let nextTimer = 0
   let unauthorized = 0
   const feed = new SettingsFeed({ publish: (state) => states.push(state), unauthorized: () => { unauthorized++ },
-    later: (fn, ms) => { assert.ok([1500, 3000, 4000].includes(ms)); const id = ++nextTimer; timers.set(id, { fn, ms }); return id },
+    later: (fn, ms) => { assert.ok([1500, 3000, 4000, 10000].includes(ms)); const id = ++nextTimer; timers.set(id, { fn, ms }); return id },
     cancelTimer: (id) => timers.delete(id),
     fetcher: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })) })
   async function reply(index, body, status = 200) { requests[index].resolve(response(body, status)); await flush() }
@@ -23,7 +23,7 @@ function fixture() {
     fn()
   }
   function firePoll() {
-    const entry = [...timers.entries()].find(([, timer]) => timer.ms === 1500)
+    const entry = [...timers.entries()].find(([, timer]) => [1500, 10000].includes(timer.ms))
     assert.ok(entry)
     timers.delete(entry[0]); entry[1].fn()
   }
@@ -168,6 +168,18 @@ const cardsFor = () => {
   return SettingsPage.computed.rowCards.call(view).map(({ title, entries }) => [title, entries.map(({ index }) => index)])
 }
 assert.deepEqual(cardsFor(), [["", [0]], ["StarPort", [2, 3]]], "a heading row starts its own card")
+
+// Every Tesla control sits under a heading, so Wheel Controls has no empty first card there. Other pages keep theirs.
+const headedCards = (page, control) => {
+  const rows = [{ id: "heading:tesla_assign_wheel", label: "Right Scroll Wheel", value: "", reason: "How these work.", heading: true },
+    { id: control, label: "Nudge left", value: "Unassigned", reason: "" }]
+  const view = { state: { data: { page, rows } }, initialPage: "hub", activeSection: {} }
+  view.visibleRows = SettingsPage.computed.visibleRows.call(view)
+  return SettingsPage.computed.rowCards.call(view).map(({ title, desc }) => [title, desc || ""])
+}
+assert.deepEqual(headedCards("wheel", "tesla_input:right_wheel_left"), [["Right Scroll Wheel", "How these work."]])
+assert.deepEqual(headedCards("wheel", "wheel:distance"), [["", ""], ["Right Scroll Wheel", "How these work."]])
+assert.deepEqual(headedCards("vehicle", "tesla_input:right_wheel_left").length, 2)
 
 const experimentRows = [{ label: "Stay on Wi-Fi", value: "On", reason: "" }, { key: "heading:experiments", label: "Specific car experiments", value: "", reason: "", heading: true, collapsed: true },
   { label: "Try experimental fixes", value: "Off", reason: "" }]

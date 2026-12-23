@@ -199,10 +199,11 @@ def _rfcomm_attempts(sup, monkeypatch, outcomes):
 def test_busy_rfcomm_channel_is_retried_in_the_same_attempt(identity, tmp_path, monkeypatch):
   sup, _ = make_supervisor(identity, tmp_path, monkeypatch, lambda *a, **k: socket.socketpair()[0])
   _virtual_time(sup, monkeypatch)
-  good = socket.socketpair()[0]
-  calls = _rfcomm_attempts(sup, monkeypatch, [errno.EBUSY, good])
-  assert sup._connect_rfcomm(CAR, 6) is good
-  assert len(calls) == 2 and len(_events(sup, "rfcomm_busy_retry")) == 1
+  good, peer = socket.socketpair()
+  with good, peer:
+    calls = _rfcomm_attempts(sup, monkeypatch, [errno.EBUSY, good])
+    assert sup._connect_rfcomm(CAR, 6) is good
+    assert len(calls) == 2 and len(_events(sup, "rfcomm_busy_retry")) == 1
 
 
 def test_busy_rfcomm_channel_gives_up_after_the_waits(identity, tmp_path, monkeypatch):
@@ -228,8 +229,10 @@ def test_a_retried_busy_channel_logs_how_it_ended(identity, tmp_path, monkeypatc
   sup, _ = make_supervisor(identity, tmp_path, monkeypatch, lambda *a, **k: socket.socketpair()[0])
   now = _virtual_time(sup, monkeypatch)
   sup._attempt_ended_at = now[0] - 4.0
-  _rfcomm_attempts(sup, monkeypatch, [errno.EBUSY, errno.EBUSY, socket.socketpair()[0]])
-  sup._connect_rfcomm(CAR, 6)
+  good, peer = socket.socketpair()
+  with good, peer:
+    _rfcomm_attempts(sup, monkeypatch, [errno.EBUSY, errno.EBUSY, good])
+    sup._connect_rfcomm(CAR, 6)
   assert _events(sup, "rfcomm_busy_cleared")[0]["tries"] == 3
   assert _events(sup, "rfcomm_busy_retry")[0]["since_last_attempt_s"] == 4.0
 
@@ -257,14 +260,16 @@ def test_unusable_sdp_record_is_logged_with_what_the_car_sent(identity, tmp_path
   from openpilot.starpilot.system.starport import bt_sockets, sdp
   sup, _ = make_supervisor(identity, tmp_path, monkeypatch, lambda *a, **k: socket.socketpair()[0])
   _virtual_time(sup, monkeypatch)
-  monkeypatch.setattr(bt_sockets, "connect_l2cap", lambda *a, **k: socket.socketpair()[0])
+  l2cap, peer = socket.socketpair()
+  with l2cap, peer:
+    monkeypatch.setattr(bt_sockets, "connect_l2cap", lambda *a, **k: l2cap)
 
-  def query(_):
-    raise sdp.SdpError("Android Auto Wireless SDP record has no RFCOMM channel", b"\x35\x03\x19\x11\x1f")
+    def query(_):
+      raise sdp.SdpError("Android Auto Wireless SDP record has no RFCOMM channel", b"\x35\x03\x19\x11\x1f")
 
-  monkeypatch.setattr(sdp, "query_channel", query)
-  with pytest.raises(RuntimeError):
-    sup._discover_channel(CAR)
+    monkeypatch.setattr(sdp, "query_channel", query)
+    with pytest.raises(RuntimeError):
+      sup._discover_channel(CAR)
   assert _events(sup, "sdp_retry")[0]["record_hex"] == "350319111f"
 
 

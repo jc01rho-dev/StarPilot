@@ -1,15 +1,16 @@
 from unittest.mock import Mock
 import pytest
+from openpilot.starpilot.bluetooth import owner as bluetooth_owner
 from openpilot.starpilot.bluetooth.owner import BluetoothOwner, BluetoothRejected
 from openpilot.starpilot.bluetooth.radio_preference import RadioPreference
-from openpilot.starpilot.system.starport.bluetooth_bridge import SharedBluetoothOwner
+from openpilot.starpilot.system.starport.bluetooth_bridge import PhoneRoleBlueZ, SharedBluetoothOwner
 
 
 class FakeBlueZ:
   def __init__(self):
     self.path = '/org/bluez/hci0'
     self.sender = ':1.20'
-    self.props = {'Powered': True, 'Discovering': False, 'Pairable': False, 'Discoverable': False}
+    self.props: dict[str, bool | int] = {'Powered': True, 'Discovering': False, 'Pairable': False, 'Discoverable': False}
     self.paired = [{'path': '/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF', 'address': 'AA:BB:CC:DD:EE:FF', 'paired': True, 'connected': False, 'name': 'Car'}]
     self.writes = []
     self.closed = False
@@ -403,6 +404,95 @@ def test_projection_crash_recovery_requires_same_bluez_generation(tmp_path):
   assert fourth.recover_phone_role() is True
   assert bluez.writes == [(False, False)] and not fourth.journal_path.exists()
   fourth.close()
+
+
+def test_projection_phone_class_is_journaled_and_restored_after_a_crash(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True,
+                                        selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF', phone_class=True)
+  phone.acquire.assert_called_once_with(phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  bluez.set_class = Mock(return_value=True)
+  assert second.recover_phone_role() is True
+  bluez.set_class.assert_called_once_with(4, 5)
+  second.close()
+
+
+def test_pairing_window_phone_class_is_journaled_and_restored_after_a_crash(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_phone_role(state['session'], phone, phone_class=True)
+  phone.acquire.assert_called_once_with(phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  bluez.set_class = Mock(return_value=True)
+  assert second.recover_phone_role() is True
+  bluez.set_class.assert_called_once_with(4, 5)
+  second.close()
+
+
+def test_projection_without_phone_class_keeps_the_old_journal(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True, selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF')
+  phone.acquire.assert_called_once_with(phone_class=False)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  bluez.set_class = Mock(return_value=True)
+  assert second.recover_phone_role() is True
+  bluez.set_class.assert_not_called()
+  second.close()
+
+
+def test_phone_class_recovery_failure_keeps_journal_and_retries(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True,
+                                        selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF', phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  bluez.set_class = Mock(side_effect=[False, True])
+  with pytest.raises(BluetoothRejected, match='adapter class'):
+    second.recover_phone_role()
+  assert second.journal_path.exists()
+  assert second.recover_phone_role() is True
+  assert bluez.set_class.call_args_list == [((4, 5), {}), ((4, 5), {})]
+  assert not second.journal_path.exists()
+  second.close()
+
+
+def test_phone_class_crash_recovery_passes_btmgmt_the_shifted_minor_byte(tmp_path, monkeypatch):
+  calls = []
+  monkeypatch.setattr(bluetooth_owner.subprocess, 'run',
+                      lambda command, **_: calls.append(command) or Mock(returncode=0))
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  bluez.props['Class'] = 0x240414
+  bluez.set_class = PhoneRoleBlueZ.set_class
+  phone = Mock()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_projection_role('AA:BB:CC:DD:EE:FF', phone, enabled=lambda: True,
+                                        selected_receiver=lambda: 'AA:BB:CC:DD:EE:FF', phone_class=True)
+  lease.process_lock.close()
+  second = owner(tmp_path, state, bluez)
+  assert second.recover_phone_role() is True
+  assert calls == [['sudo', '-n', 'btmgmt', '--index', '0', 'class', '4', '20']]
+  assert not second.journal_path.exists()
+  second.close()
 
 
 def test_projection_partial_visibility_failure_uses_recovery_journal(tmp_path):

@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch
 
@@ -67,13 +66,13 @@ class ManualSavedJoinTests(unittest.TestCase):
     return messaging.log_from_bytes(event.to_bytes())
 
   def settle(self, stamp: int):
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline:
+    self.sample(stamp)
+    worker = self.owner.manual_saved.worker
+    if worker is not None:
+      worker.join(timeout=2.0)
+      self.assertFalse(worker.is_alive(), 'planner saved writer did not settle')
       self.sample(stamp)
-      if self.owner.manual_saved.status == 'saved':
-        return
-      time.sleep(0.005)
-    self.fail('planner saved writer did not settle')
+    self.assertEqual(self.owner.manual_saved.status, 'saved')
 
   def test_media_receipt_requires_exact_ioniq_and_current_assignment(self):
     self.params.put('ModeButtonControl', 5, block=True)

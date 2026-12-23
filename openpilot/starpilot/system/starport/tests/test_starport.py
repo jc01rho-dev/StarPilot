@@ -796,6 +796,9 @@ class FakeBluez:
   def restore_class(self):
     self.class_restored += 1
 
+  def set_phone_class(self):
+    self.class_set = getattr(self, "class_set", 0) + 1
+
   def register_hfp(self):
     self.hfp_registrations += 1
 
@@ -921,7 +924,7 @@ def test_supervisor_full_wireless_session(identity, tmp_path, monkeypatch):
 
 
 def make_supervisor(identity, tmp_path, monkeypatch, rfcomm):
-  from openpilot.starpilot.system.starport import bt_sockets, identity as identity_store, supervisor as supervisor_module
+  from openpilot.starpilot.system.starport import bt_sockets, identity as identity_store, supervisor as supervisor_module, system_slice
   data = tmp_path / "aa"
   (data / "identity").mkdir(parents=True)
   for src, name in ((identity["phone_cert"], "phone-cert.pem"), (identity["phone_key"], "phone-key.pem"), (identity["root"], "root-cert.pem")):
@@ -930,6 +933,7 @@ def make_supervisor(identity, tmp_path, monkeypatch, rfcomm):
   monkeypatch.setattr(identity_store, "IDENTITY_DIR", data / "identity")
   monkeypatch.setattr(identity_store, "CONFIG_PATH", data / "config.json")
   monkeypatch.setattr(identity_store, "LOG_DIR", data / "logs")
+  monkeypatch.setattr(system_slice, "write_sidecar_async", lambda *a, **k: None)
   monkeypatch.setattr(supervisor_module, "SDP_SETTLE", (0.01,))
   monkeypatch.setattr(supervisor_module, "BACKOFF_SECONDS", (0.2,))
   monkeypatch.setattr(bt_sockets, "connect_l2cap", lambda *a, **k: ClosableSdpSocket([sdp_response(AA_RECORD)] * 4))

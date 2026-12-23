@@ -1,7 +1,6 @@
-"""Card's physical conditional-mode receipt is distinct from cruise actions."""
+"""Card wheel fixtures and Traffic Mode source freshness."""
 
 import tempfile
-import time
 import unittest
 import json
 from pathlib import Path
@@ -17,8 +16,8 @@ from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, HyundaiFlags
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.card import Car, conditional_manual_candidate, conditional_traffic_candidate
-from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, Gesture, Press
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import CEMOptions, SavedPreferences, encode_preferences
@@ -67,20 +66,35 @@ class CardManualEventTests(unittest.TestCase):
     self.tracker = ButtonTracker()
     self.cp = car.CarParams(openpilotLongitudinalControl=True, pcmCruise=False)
     self.cp.init('safetyConfigs', 1)  # One Panda maps the physical buses to 0–3.
-    self.now = time.monotonic_ns()
+    self.now = 10_000_000_000
     self.drive_id = self.now - 1_000_000_000
     self.sm = FakeSM(self.now, self.drive_id)
     self.tracker.observe(state())
 
   def candidate(self, *events, explicit_aol=False, media=None):
     return conditional_manual_candidate(state(*events), self.tracker, self.params, self.owner,
-                                        self.cp, self.sm, now_ns=self.now,
-                                        explicit_aol_latch=explicit_aol, media=media)
+                                        self.cp, self.sm, now_ns=self.now, explicit_aol_latch=explicit_aol, media=media)
 
   @staticmethod
   def media(*samples):
     return MediaObservation(tuple(MediaSample(mode, custom, stamp) for mode, custom, stamp in samples),
                             samples[-1][2], 0, True)
+
+  def publish(self, receipt, car_state, *, tracker=None):
+    publisher = Publisher()
+    fake = NS(sm=self.sm, pm=publisher, CP=self.cp, car_params_published=False, slc_replay=False, curve_replay=False,
+              conditional_replay=True, aol_replay=False, manual_receipt=receipt, manual_button_tracker=tracker,
+              manual_event_sequence=0, slc_cruise_event_id=0, slc_producer_session='a' * 32,
+              last_actuators_output=car.CarControl.Actuators(), can_rcv_cum_timeout_counter=0,
+              rk=NS(remaining=0.0), v_cruise_helper=VCruiseHelper(self.cp), slc_receipts=[],
+              can_log_mono_time=self.now + 2_000_000)
+    initialize_publication_sources(fake)
+    fake.radar_publish = MethodType(Car.radar_publish, fake)
+    fake._feedback_capture = MethodType(Car._feedback_capture, fake)
+    fake.publish_traffic_receipt = MethodType(Car.publish_traffic_receipt, fake)
+    with patch('openpilot.selfdrive.car.card.REPLAY', True):
+      Car.state_publish(cast(Car, fake), car_state, None)
+    return publisher.events
 
   def test_traffic_media_uses_only_new_packet_durations_across_empty_card_polls(self):
     self.cp.carFingerprint = HYUNDAI_CAR.HYUNDAI_IONIQ_6
@@ -122,40 +136,57 @@ class CardManualEventTests(unittest.TestCase):
     self.assertTrue(very_long[0])
     self.assertEqual(very_long[1], Gesture(Button.MODE, Press.VERY_LONG))
 
+  def test_manual_button_requires_assignment_and_current_authority(self):
+    self.assertIsNone(self.candidate((ButtonType.lkas, True)))
+    self.params.put('LKASButtonControl', 5, block=True)
+    self.candidate((ButtonType.lkas, False))
+    receipt = self.candidate((ButtonType.lkas, True))
+    self.assertEqual((receipt[0], receipt[1], receipt[3]),
+                     (Gesture(Button.LKAS, Press.SHORT), self.drive_id, ModeChoice.CEM))
+    self.assertEqual(len(receipt[2]), 64)
+    self.assertIsNone(self.candidate((ButtonType.lkas, True), explicit_aol=True))
+    self.sm.data['carControl'].longActive = False
+    self.assertIsNone(self.candidate((ButtonType.lkas, True)))
+
+  def test_manual_distance_claim_suppresses_release_only_when_authorized(self):
+    self.params.put('DistanceButtonControl', 5, block=True)
+    self.assertIsNone(self.candidate((ButtonType.gapAdjustCruise, True)))
+    receipt = self.candidate((ButtonType.gapAdjustCruise, False))
+    self.assertEqual(receipt[0], Gesture(Button.DISTANCE, Press.SHORT))
+    self.tracker.claim(receipt[0], receipt[1], receipt[2])
+    self.assertTrue(self.tracker.suppress_distance_release)
+    self.tracker = ButtonTracker()
+    self.tracker.observe(state())
+    self.candidate((ButtonType.gapAdjustCruise, True))
+    self.sm.data['carControl'].longActive = False
+    self.assertIsNone(self.candidate((ButtonType.gapAdjustCruise, False)))
+    self.assertFalse(self.tracker.suppress_distance_release)
+
   def test_exact_ioniq_media_assignment_requires_source_and_host_authority(self):
     self.params.put('ModeButtonControl', 5, block=True)
     self.cp.carFingerprint = HYUNDAI_CAR.HYUNDAI_IONIQ_6
     self.cp.safetyConfigs = [{'safetyModel': 'hyundaiCanfd'}]
     self.assertIsNone(self.candidate(media=self.media((False, False, 700_000_000),
-                                                   (True, False, 900_000_000),
-                                                   (False, False, 1_000_000_000))))  # ECAN is 0 in this CP.
+                                                      (True, False, 900_000_000),
+                                                      (False, False, 1_000_000_000))))
     self.cp.flags = int(HyundaiFlags.CANFD_LKA_STEER_MSG)
     self.assertIsNone(self.candidate(media=self.media((False, False, 1_000_000_000))))
     self.assertIsNone(self.candidate(media=self.media((True, False, 1_200_000_000))))
     self.assertIsNone(self.candidate(media=MediaObservation((), 1_300_000_000, 0, True)))
     receipt = self.candidate(media=self.media((False, False, 1_400_000_000)))
     self.assertEqual(receipt[0], Gesture(Button.MODE, Press.SHORT))
-    publisher = Publisher()
-    fake = NS(sm=self.sm, pm=publisher, CP=self.cp, car_params_published=False, slc_replay=False, curve_replay=False,
-              conditional_replay=True, aol_replay=False, manual_receipt=receipt,
-              manual_event_sequence=0, slc_cruise_event_id=0, slc_producer_session='a' * 32,
-              last_actuators_output=car.CarControl.Actuators(), can_rcv_cum_timeout_counter=0,
-              rk=NS(remaining=0.0), v_cruise_helper=VCruiseHelper(self.cp), slc_receipts=[])
-    initialize_publication_sources(fake)
-    fake.radar_publish = MethodType(Car.radar_publish, fake)
-    fake._feedback_capture = MethodType(Car._feedback_capture, fake)
-    fake.publish_traffic_receipt = lambda event: Car.publish_traffic_receipt(cast(Car, fake), event)
-    Car.state_publish(cast(Car, fake), state(), None)
-    records = [messaging.log_from_bytes(payload).slcCruiseEvent for service, payload in publisher.events
+    events = self.publish(receipt, state())
+    records = [messaging.log_from_bytes(payload).slcCruiseEvent for service, payload in events
                if service == 'slcCruiseEvent']
+    self.assertEqual(len(records), 1)
     self.assertEqual((str(records[0].manualMode.button), str(records[0].manualMode.press)), ('mode', 'short'))
     self.sm.data['carControl'].longActive = False
     self.assertIsNone(self.candidate(media=self.media((True, False, 1_600_000_000),
-                                                   (False, False, 1_800_000_000))))
+                                                      (False, False, 1_800_000_000))))
     self.sm.data['carControl'].longActive = True
     self.cp.carFingerprint = HONDA_CAR.HONDA_CIVIC
     self.assertIsNone(self.candidate(media=self.media((True, False, 2_000_000_000),
-                                                   (False, False, 2_200_000_000))))
+                                                      (False, False, 2_200_000_000))))
 
   def test_ordinary_buttons_do_not_depend_on_optional_media_cache(self):
     self.cp.carFingerprint = HYUNDAI_CAR.HYUNDAI_IONIQ_6
@@ -194,16 +225,6 @@ class CardManualEventTests(unittest.TestCase):
     self.assertIsNone(self.candidate(media=self.media((True, False, 2_000_000_000))))
     self.assertIsNotNone(self.candidate(media=self.media((False, False, 2_200_000_000))))
 
-  def test_default_none_and_explicit_lkas_only(self):
-    self.assertIsNone(self.candidate((ButtonType.lkas, True)))
-    self.params.put('LKASButtonControl', 5, block=True)
-    self.candidate((ButtonType.lkas, False))
-    candidate = self.candidate((ButtonType.lkas, True))
-    self.assertEqual((candidate[0], candidate[1], candidate[3]),
-                     (Gesture(Button.LKAS, Press.SHORT), self.drive_id, ModeChoice.CEM))
-    self.assertEqual(len(candidate[2]), 64)
-    self.assertIsNone(self.candidate((ButtonType.lkas, True), explicit_aol=True))
-
   def test_missing_authority_safe_mode_and_corruption_deny_but_persistence_receipt_allowed(self):
     self.params.put('LKASButtonControl', 5, block=True)
     self.sm.data['carControl'].longActive = False
@@ -226,13 +247,27 @@ class CardManualEventTests(unittest.TestCase):
     self.sm.logMonoTime = {'carControl': self.now, 'deviceState': self.now}
     self.assertIsNone(self.candidate((ButtonType.lkas, True)))
 
+  def test_stale_or_future_authority_rejects_manual_gestures_until_fresh(self):
+    self.params.put('LKASButtonControl', 5, block=True)
+    for service in ('carControl', 'deviceState'):
+      for stamp in (self.now - 2_000_000_000, self.now + 1):
+        with self.subTest(service=service, stamp=stamp):
+          self.tracker = ButtonTracker()
+          self.tracker.observe(state())
+          self.sm.logMonoTime = {'carControl': self.now, 'deviceState': self.now}
+          self.sm.logMonoTime[service] = stamp
+          self.assertIsNone(self.candidate((ButtonType.lkas, True)))
+          self.sm.logMonoTime[service] = self.now
+          self.candidate((ButtonType.lkas, False))
+          receipt = self.candidate((ButtonType.lkas, True))
+          self.assertEqual(receipt[0], Gesture(Button.LKAS, Press.SHORT))
+
   def test_actual_nidec_system_long_with_pcm_cruise_is_eligible(self):
     self.cp = HondaInterface.get_params(HONDA_CAR.HONDA_CIVIC, {0: {}, 1: {}, 2: {}}, [], False, False, False)
     self.assertTrue(self.cp.openpilotLongitudinalControl)
     self.assertTrue(self.cp.pcmCruise)
     self.params.put('LKASButtonControl', 5, block=True)
     self.assertIsNotNone(self.candidate((ButtonType.lkas, True)))
-
     self.cp.openpilotLongitudinalControl = False
     self.candidate((ButtonType.lkas, False))
     self.assertIsNone(self.candidate((ButtonType.lkas, True)))
@@ -240,19 +275,8 @@ class CardManualEventTests(unittest.TestCase):
   def test_card_publishes_nested_receipt_and_neutral_cruise_fields(self):
     self.params.put('LKASButtonControl', 5, block=True)
     receipt = self.candidate((ButtonType.lkas, True))
-    publisher = Publisher()
-    fake = NS(sm=self.sm, pm=publisher, CP=self.cp, car_params_published=False, slc_replay=False, curve_replay=False,
-              conditional_replay=True, aol_replay=False, manual_receipt=receipt,
-              manual_event_sequence=0, slc_cruise_event_id=0, slc_producer_session='a' * 32,
-              last_actuators_output=car.CarControl.Actuators(), can_rcv_cum_timeout_counter=0,
-              rk=NS(remaining=0.0), v_cruise_helper=VCruiseHelper(self.cp), slc_receipts=[])
-    initialize_publication_sources(fake)
-    fake.radar_publish = MethodType(Car.radar_publish, fake)
-    fake._feedback_capture = MethodType(Car._feedback_capture, fake)
-    fake.publish_traffic_receipt = lambda event: Car.publish_traffic_receipt(cast(Car, fake), event)
-    Car.state_publish(cast(Car, fake), state(), None)
-    published = [messaging.log_from_bytes(payload) for service, payload in publisher.events
-                 if service == 'slcCruiseEvent']
+    events = self.publish(receipt, state())
+    published = [messaging.log_from_bytes(payload) for service, payload in events if service == 'slcCruiseEvent']
     self.assertEqual(len(published), 1)
     record = published[0].slcCruiseEvent
     self.assertEqual(str(record.kind), 'conditionalMode')
@@ -263,31 +287,18 @@ class CardManualEventTests(unittest.TestCase):
                      ('conditionalExperimental', 'lkas', 'short'))
     self.assertEqual(str(nested.settingsFingerprint), receipt[2])
     self.assertEqual(nested.sourceCarStateMonoTime, published[0].logMonoTime)
-    self.assertLessEqual(nested.observedMonoTime, nested.sourceCarStateMonoTime)
+    self.assertEqual(nested.observedMonoTime, self.now)
+    self.assertEqual(published[0].logMonoTime, self.now + 2_000_000)
 
   def test_recorded_clock_and_car_state_validity_follow_receipt(self):
     self.params.put('LKASButtonControl', 5, block=True)
     receipt = self.candidate((ButtonType.lkas, True))
-    publisher = Publisher()
-    fake = NS(sm=self.sm, pm=publisher, CP=self.cp, car_params_published=False, slc_replay=False, curve_replay=False,
-              conditional_replay=True, aol_replay=False, manual_receipt=receipt,
-              manual_event_sequence=0, slc_cruise_event_id=0, slc_producer_session='a' * 32,
-              last_actuators_output=car.CarControl.Actuators(), can_rcv_cum_timeout_counter=0,
-              rk=NS(remaining=0.0), v_cruise_helper=VCruiseHelper(self.cp), slc_receipts=[],
-              can_log_mono_time=self.now + 2_000_000)
-    initialize_publication_sources(fake)
-    fake.radar_publish = MethodType(Car.radar_publish, fake)
-    fake._feedback_capture = MethodType(Car._feedback_capture, fake)
-    invalid = car.CarState(canValid=False)
-    with patch('openpilot.selfdrive.car.card.REPLAY', True):
-      fake.publish_traffic_receipt = lambda event: Car.publish_traffic_receipt(cast(Car, fake), event)
-      Car.state_publish(cast(Car, fake), invalid, None)
-    published = [messaging.log_from_bytes(payload) for service, payload in publisher.events
-                 if service == 'slcCruiseEvent']
+    events = self.publish(receipt, car.CarState(canValid=False))
+    published = [messaging.log_from_bytes(payload) for service, payload in events if service == 'slcCruiseEvent']
     self.assertEqual(len(published), 1)
     self.assertFalse(published[0].valid)
-    self.assertEqual(published[0].logMonoTime, fake.can_log_mono_time)
-    self.assertEqual(published[0].slcCruiseEvent.manualMode.sourceCarStateMonoTime, fake.can_log_mono_time)
+    self.assertEqual(published[0].logMonoTime, self.now + 2_000_000)
+    self.assertEqual(published[0].slcCruiseEvent.manualMode.sourceCarStateMonoTime, self.now + 2_000_000)
 
   def test_claimed_distance_release_does_not_change_published_personality_input(self):
     self.params.put('DistanceButtonControl', 5, block=True)
@@ -298,23 +309,12 @@ class CardManualEventTests(unittest.TestCase):
     self.assertEqual(receipt[0], Gesture(Button.DISTANCE, Press.SHORT))
     self.tracker.claim(receipt[0], receipt[1], receipt[2])
     self.assertTrue(self.tracker.suppress_distance_release)
-    publisher = Publisher()
-    fake = NS(sm=self.sm, pm=publisher, CP=self.cp, car_params_published=False, slc_replay=False, curve_replay=False,
-              conditional_replay=True, aol_replay=False, manual_receipt=receipt,
-              manual_button_tracker=self.tracker, manual_event_sequence=0, slc_cruise_event_id=0,
-              slc_producer_session='a' * 32, last_actuators_output=car.CarControl.Actuators(),
-              can_rcv_cum_timeout_counter=0, rk=NS(remaining=0.0),
-              v_cruise_helper=VCruiseHelper(self.cp), slc_receipts=[])
-    initialize_publication_sources(fake)
-    fake.radar_publish = MethodType(Car.radar_publish, fake)
-    fake._feedback_capture = MethodType(Car._feedback_capture, fake)
-    fake.publish_traffic_receipt = lambda event: Car.publish_traffic_receipt(cast(Car, fake), event)
-    Car.state_publish(cast(Car, fake), release, None)
-    car_events = [messaging.log_from_bytes(payload).carState for service, payload in publisher.events if service == 'carState']
+    events = self.publish(receipt, release, tracker=self.tracker)
+    car_events = [messaging.log_from_bytes(payload).carState for service, payload in events if service == 'carState']
     self.assertEqual(len(car_events), 1)
     self.assertEqual(len(car_events[0].buttonEvents), 0)
-    self.assertEqual(len(release.buttonEvents), 1)  # Original state remains physical.
-    self.assertTrue(any(service == 'slcCruiseEvent' for service, _ in publisher.events))
+    self.assertEqual(len(release.buttonEvents), 1)
+    self.assertTrue(any(service == 'slcCruiseEvent' for service, _ in events))
 
   def test_long_and_very_long_distance_claims_own_later_release(self):
     for key, frames, expected in (('LongDistanceButtonControl', 50, Press.LONG),
@@ -348,6 +348,16 @@ class CardManualEventTests(unittest.TestCase):
     self.tracker.observe(car.CarState(canValid=False))
     self.assertIsNone(self.candidate((ButtonType.gapAdjustCruise, False)))
     self.assertFalse(self.tracker.suppress_distance_release)
+
+  def test_default_none_and_explicit_lkas_only(self):
+    self.assertIsNone(self.candidate((ButtonType.lkas, True)))
+    self.params.put('LKASButtonControl', 5, block=True)
+    self.candidate((ButtonType.lkas, False))
+    candidate = self.candidate((ButtonType.lkas, True))
+    self.assertEqual((candidate[0], candidate[1], candidate[3]),
+                     (Gesture(Button.LKAS, Press.SHORT), self.drive_id, ModeChoice.CEM))
+    self.assertEqual(len(candidate[2]), 64)
+    self.assertIsNone(self.candidate((ButtonType.lkas, True), explicit_aol=True))
 
 
 if __name__ == '__main__':
