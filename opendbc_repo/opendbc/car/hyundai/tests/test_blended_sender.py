@@ -148,12 +148,12 @@ class TestBlendedSender(unittest.TestCase):
           self.assertEqual(bool(stock.flags & HyundaiFlags.USE_FCA), expected_fca)
           self.assertEqual(stock.deprecated.enableBsm, observation_bus == int(hdaii))
           candidate = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
-          if not hdaii and expected_fca:
-            self.assertIsNone(candidate)
-          else:
-            self.assertIsNotNone(candidate)
-            self.assertEqual(bool(candidate.flags & HyundaiFlags.USE_FCA), expected_fca)
-            self.assertEqual(candidate.deprecated.enableBsm, stock.deprecated.enableBsm)
+          self.assertIsNone(candidate_from_stock(stock, alpha_requested=True, native_qualified=False))
+          self.assertIsNone(candidate_from_stock(stock, alpha_requested=False, native_qualified=True))
+          self.assertIsNotNone(candidate)
+          self.assertEqual(candidate.safetyConfigs[0].safetyParam, 0x2014 if hdaii else 0x2004)
+          self.assertEqual(bool(candidate.flags & HyundaiFlags.USE_FCA), expected_fca)
+          self.assertEqual(candidate.deprecated.enableBsm, stock.deprecated.enableBsm)
 
   def test_mixed_standstill_metadata_retains_original_bus_zero(self):
     for hdaii in (False, True):

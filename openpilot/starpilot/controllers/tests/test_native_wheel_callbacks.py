@@ -1,6 +1,5 @@
 from collections import deque
 from pathlib import Path
-import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -234,9 +233,6 @@ def test_hidden_native_personality_owner_completes_three_distance_cycles(persona
     assert wire.slcCruiseEvent.wheelAction.sequence == sequence
     queue.append(wire)
     session._poll_wheel(clock[0])
-    deadline = time.monotonic() + 2
-    while ui.params.get('LongitudinalPersonality', return_default=True) != expected and time.monotonic() < deadline:
-      time.sleep(0.005)
     saved = ui.params.get('LongitudinalPersonality', return_default=True)
     assert saved == expected
     # Mirror Selfdrived.params_thread -> publish_selfdriveState, then run the

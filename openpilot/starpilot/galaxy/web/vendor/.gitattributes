@@ -1,2 +1,2 @@
-# Preserve the exact upstream Vue bundle, including its existing whitespace.
+# Preserve the upstream Vue production bundle recorded in vue/VENDOR.json.
 vue/vue.esm-browser.js -text whitespace=-blank-at-eol

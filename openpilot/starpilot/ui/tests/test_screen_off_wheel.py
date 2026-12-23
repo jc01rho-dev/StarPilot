@@ -68,7 +68,7 @@ def sleeping_wheel(personality_session, monkeypatch):
     session.profile = Profile.COMPACT if profile == 'c4' else Profile.LARGE
     owner = compact.TogglesLayoutMici() if profile == 'c4' else large.TogglesLayout()
     owner.set_visible(False)
-    session._native_favorite_actions = lambda: session.native_favorite_actions(lambda: True, owner.request_personality, lambda: True)
+    session._native_favorite_actions = lambda: session.native_favorite_actions(lambda: True, owner.request_personality, lambda: False)
     return owner
 
   return NS(session=session, ui=ui, clock=clock, device=device, shown=shown, queue=queue, emit=emit,

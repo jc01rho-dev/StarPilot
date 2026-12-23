@@ -20,7 +20,6 @@ from collections.abc import Callable
 from openpilot.starpilot.ui.path_markers import path_markers
 from openpilot.starpilot.ui.raylib import rl
 import openpilot.cereal.messaging as messaging
-from opendbc.car.structs import car as car_schema
 
 from openpilot.selfdrive.ui.layouts.home import HomeLayoutState
 from openpilot.selfdrive.ui.layouts.main import MainLayout, MainState
@@ -53,6 +52,7 @@ from openpilot.starpilot.ui.layout_preview_sidebar import SIDEBAR_WIDTH
 from openpilot.starpilot.ui.pip_warning import PiPWarningSource
 from openpilot.starpilot.spot_monitor.preferences import read_preferences as read_vasm_preferences
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
+from openpilot.starpilot.drive_state.forward import FORWARD_GEARS
 from openpilot.starpilot.ui.sounds_owner import AUTO_PREFIX as SOUND_AUTO_PREFIX, SoundsOwner
 from openpilot.starpilot.ui.feature_settings_state import (
   FeatureInput, FeaturePage, FeatureRow, FeatureSettingsRequest, FeatureUiAction, row_change,
@@ -918,7 +918,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     car = display_message(ui_state.sm, "carState", now_ns, after_frame=ui_state.started_frame)
     vasm = self._vasm_saved
     pair = clock_pair_ns() if car is not None else None
-    vasm_enabled = (car is not None and car.canValid and car.gearShifter == car_schema.CarState.GearShifter.drive and
+    vasm_enabled = (car is not None and car.canValid and
+                    car.gearShifter in FORWARD_GEARS and
                     pair is not None and vasm is not None and vasm.readable and
                     vasm.valid and vasm.preferences.enabled)
     left_warning, right_warning = self.pip_warning.sample(
@@ -1425,6 +1426,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
   def render(self, mode: ShellMode, rect: rl.Rectangle, parent_clip: rl.Rectangle | None = None) -> None:
     self._poll_aol_save()
+    if self.profile == Profile.LARGE:
+      self._poll_model_download(mode)
     if mode == ShellMode.ONROAD and self.profile == Profile.LARGE:
       if rect.width != self._onroad_page_width:
         self._onroad_page_width = rect.width

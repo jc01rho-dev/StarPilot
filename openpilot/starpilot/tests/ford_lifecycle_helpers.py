@@ -743,7 +743,7 @@ def run_actual_producer(ford_joined, monkeypatch, *, scenario='reverse', reengag
           if tick >= 40:
             assert command.latActive and host.aol_card_intent.allowed_latch
           assert not state.steerFaultTemporary and not state.steerFaultPermanent
-          assert sd_state.alertType not in ('controlsMismatch/immediateDisable', 'commIssue/softDisable')
+          assert sd_state.alertType not in ('controlsMismatch/immediateDisable', 'commIssue/immediateDisable', 'commIssue/softDisable')
         if monkeypatch.ford_curve_manual:
           assert state.steeringPressed and host.CI.CC.apply_curvature_last == 0.
           joined.measured_curvature = monkeypatch.ford_curve_sign * (1.6 / joined.speed ** 2)
