@@ -123,6 +123,77 @@ class TestFavoritesHttp(unittest.TestCase):
     self.assertEqual(json.loads(path.read_text()), expected)
     self.assertEqual(self.request("/api/favorites/action", {"key": SET_SPEED}, cookie)[0], 405)
 
+  def test_long_saved_destination_fits_quick_select_label_contract(self):
+    from openpilot.starpilot.favorites.actions import NAVIGATE_TO
+    from openpilot.starpilot.navigation.owner import NavigationOwner
+
+    directory = tempfile.TemporaryDirectory()
+    self.addCleanup(directory.cleanup)
+    nav_root = Path(directory.name)
+    self.gateway.navigation.close()
+    self.gateway.navigation = NavigationOwner(nav_root / "navigation", runtime_source=lambda: None,
+                                              transient_root=nav_root / "boot")
+    self.addCleanup(self.gateway.navigation.close)
+    settings = self.gateway.navigation.configure({"enabled": True, "token": "pk.fixture"}, "0", True)
+    for name, lat, lon, label in (
+      ("Downtown Central Station Parking Garage Level Three", 39.0, -90.0, "home"),
+      ("Downtown Central St Parking Garage Level Four", 39.1, -90.1, "work"),
+      ("Long Unlabeled Destination Name Beyond Thirty Two Chars", 39.2, -90.2, None),
+      ("\U0001f697" * 20, 39.3, -90.3, None),
+      ("a" + "\U0001f697" * 20, 39.4, -90.4, None),
+    ):
+      settings = self.gateway.navigation.favorite({"name": name, "latitude": lat, "longitude": lon}, settings["revision"], True)
+      if label is not None:
+        place = next(item for item in settings["favorites"] if item["name"] == name)
+        settings = self.gateway.navigation.label_favorite(place["id"], label, settings["revision"], True)
+    cookie = self.login()
+    code, data, _ = self.request(cookie=cookie)
+    self.assertEqual(code, 200)
+    nav_options = {item["key"]: item for item in data["options"] if item["key"].startswith(NAVIGATE_TO)}
+    self.assertEqual(len(nav_options), 5)
+    for place in settings["favorites"]:
+      option = nav_options[NAVIGATE_TO + place["id"]]
+      self.assertTrue(option["label"].startswith("Go to "))
+      self.assertLessEqual(len(option["label"]), 32)
+      self.assertLessEqual(len(option["label"].encode("utf-16-le")) // 2, 32)
+      self.assertEqual(option["label"], option["label"].rstrip())
+    home_place = next(place for place in settings["favorites"] if place.get("label") == "home")
+    work_place = next(place for place in settings["favorites"] if place.get("label") == "work")
+    plain_place = next(place for place in settings["favorites"] if place["name"].startswith("Long Unlabeled"))
+    emoji_place = next(place for place in settings["favorites"] if place["name"] == "\U0001f697" * 20)
+    odd_emoji_place = next(place for place in settings["favorites"] if place["name"] == "a" + "\U0001f697" * 20)
+    home_key = NAVIGATE_TO + home_place["id"]
+    home_option = nav_options[home_key]
+    emoji_key = NAVIGATE_TO + emoji_place["id"]
+    emoji_option = nav_options[emoji_key]
+    self.assertEqual(home_option["label"], "Go to Home: Downtown Central Sta")
+    self.assertEqual(nav_options[NAVIGATE_TO + work_place["id"]]["label"], "Go to Work: Downtown Central St")
+    self.assertEqual(nav_options[NAVIGATE_TO + plain_place["id"]]["label"], "Go to Long Unlabeled Destination")
+    self.assertEqual(emoji_option["label"], "Go to " + "\U0001f697" * 13)
+    self.assertEqual(nav_options[NAVIGATE_TO + odd_emoji_place["id"]]["label"], "Go to a" + "\U0001f697" * 12)
+
+    slots = data["slots"]
+    slots[0] = {"enabled": True, "show_onroad": True, "key": home_key, "label": home_option["label"]}
+    slots[1] = {"enabled": True, "show_onroad": True, "key": emoji_key, "label": emoji_option["label"]}
+    code, saved, _ = self.request(payload={"revision": data["revision"], "slots": slots}, cookie=cookie)
+    self.assertEqual(code, 200)
+    self.assertEqual(saved["slots"][0]["key"], home_key)
+    self.assertEqual(saved["slots"][0]["label"], home_option["label"])
+    self.assertEqual(saved["slots"][1]["key"], emoji_key)
+    self.assertEqual(saved["slots"][1]["label"], emoji_option["label"])
+    self.assertLessEqual(len(saved["slots"][0]["label"].encode("utf-16-le")) // 2, 32)
+    self.assertLessEqual(len(saved["slots"][1]["label"].encode("utf-16-le")) // 2, 32)
+
+    slots[0] = {"enabled": True, "show_onroad": True, "key": home_key, "label": ""}
+    slots[1] = {"enabled": True, "show_onroad": True, "key": emoji_key, "label": ""}
+    code, fallback_saved, _ = self.request(payload={"revision": saved["revision"], "slots": slots}, cookie=cookie)
+    self.assertEqual(code, 200)
+    self.assertEqual(fallback_saved["slots"][0]["label"], home_option["label"])
+    self.assertEqual(fallback_saved["slots"][1]["label"], emoji_option["label"])
+    owner_slots = self.gateway.owner.snapshot().slots
+    self.assertLessEqual(len(owner_slots[0].label.encode("utf-16-le")) // 2, 32)
+    self.assertLessEqual(len(owner_slots[1].label.encode("utf-16-le")) // 2, 32)
+
 
 if __name__ == "__main__":
   unittest.main()

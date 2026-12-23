@@ -155,6 +155,121 @@ class TestModelManager(unittest.TestCase):
     app = {**data, "activeBigModel": "", "bigNoneLabel": "Cinque Terre V3 Model · from the Jetlink app"}
     self.assertEqual(model_manager_rows(app)[0].value, "Small: Small\nBig: Cinque Terre V3 Model, from the Jetlink app")
 
+  def test_device_ui_lists_and_selects_jetson_models_from_real_manager_snapshot(self):
+    import json
+    from pathlib import Path
+    import tempfile
+    from typing import Any
+    from jetlink.openpilot import Status
+    from openpilot.starpilot.models.jetlink_settings import JetlinkSettings
+    from openpilot.starpilot.models.manager import ModelManager
+    from openpilot.starpilot.ui import runtime_app
+
+    onnx = "a" * 64
+
+    class FakeParams:
+      def __init__(self):
+        self.values: dict[str, Any] = {"JetlinkMode": 0, "JetlinkChargePhone": False}
+
+      def get(self, key):
+        return self.values.get(key)
+
+      def get_bool(self, key):
+        return self.values.get(key) is True
+
+      def put(self, key, value, *, block=False):
+        self.values[key] = value
+
+      put_bool = put
+
+      def remove(self, key):
+        self.values.pop(key, None)
+
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      (root / "jetlink").mkdir()
+      (root / "jetlink" / "index.json").write_text(json.dumps({
+        "onnx": {onnx: {"size": 100}},
+        "refs": {"b" * 40: {"method": "weights", "oid": onnx}},
+        "models": [{"name": "Lebowski Model (July 01, 2026)", "oid": onnx, "ref": "b" * 40, "size": 100, "build_time": "2026-07-01T00:00:00Z"}],
+      }))
+      params = FakeParams()
+      status = Status(enabled=True, mode="usb", transport="USB", present=True, port=None, ready=True, reason=None,
+                      progress={"stage": "ready"}, model="remote", default_model="remote")
+      owner = JetlinkSettings(params=params, device_type=lambda: "tizi", chestnut=lambda: False,
+                              link=lambda: SimpleNamespace(status=lambda: status))
+      owner.configure({"mode": "usb"})
+      manager = ModelManager(root=root, parked=lambda: True, gpu_present=lambda: False, jetlink=owner)
+      view = manager.snapshot()
+      jetson_id = "jetlink:" + onnx[:16]
+      self.assertFalse(any(m["selectable"] for m in view["models"] if m["requiresGpu"]))
+      self.assertEqual([m["value"] for m in model_catalog_rows(view, "name", "big", installed_only=True)], [jetson_id])
+      self.assertFalse(model_action_allowed(view | {"randomizer": True}, "exclusion", view["jetsonModels"][0]))
+
+      # Large UI: pick Big -> select Jetson model -> manager stores JetlinkModel -> overview shows label
+      session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
+      session._mode, session.selected, session.profile = ShellMode.SETTINGS, Destination.DRIVING_MODEL, Profile.LARGE
+      session.model_page, session.model_filter, session.model_sort, session.model_size = "models:pick:big", "installed", "date", "all"
+      session.model_source = mock.Mock()
+      session.model_source.snapshot.return_value = ModelStatus(BUNDLED_CURRENT, None, None, ModelHealth.UNAVAILABLE, False, None, None)
+      session.model_manager = manager
+      session._model_data = session._model_read = None
+      session.input = mock.Mock()
+      pick = session.model_snapshot()
+      row = next(r for r in pick.rows if r.key == f"model:{jetson_id}")
+      use_idx = next(i for i, (label, enabled) in enumerate(row.actions) if label == "Use" and enabled)
+      session._models_ui(FeatureUiAction("action", row=row, direction=use_idx))
+      self.assertEqual(params.values["JetlinkModel"]["sha256"], onnx)
+      self.assertEqual(manager.snapshot()["activeBigModel"], jetson_id)
+      session.model_page = "models"
+      overview = session.model_snapshot()
+      self.assertIn("Big: Lebowski", overview.rows[0].value)
+
+      # Compact UI: overview label, big picker action, and details cards
+      compact_session = mock.Mock()
+      compact_session.model_manager_snapshot.side_effect = lambda fresh=False: manager.snapshot()
+      compact_session.model_manager_action.side_effect = manager.action
+      compact = ModelsCompact(compact_session)
+      page = cast(_ModelsPage, SimpleNamespace(profile="big", sort_mode="name", model_id=jetson_id))
+      with mock.patch("openpilot.starpilot.ui.models_compact.GreyBigButton"), \
+           mock.patch("openpilot.starpilot.ui.models_compact.BigButton") as button:
+        compact._overview(page, overview, manager.snapshot())
+        self.assertTrue(any(c.args[:2] == ("active big", "lebowski") for c in button.call_args_list))
+        button.reset_mock()
+        compact._catalog(page, manager.snapshot())
+        self.assertTrue(any(c.args[0] == "lebowski" for c in button.call_args_list))
+        button.reset_mock()
+        compact._details(page, manager.snapshot())
+        titles = [c.args[0] for c in button.call_args_list]
+        self.assertIn("set active big", titles)
+        self.assertNotIn("download model", titles)
+        self.assertNotIn("exclude from randomizer", titles)
+      with mock.patch("openpilot.starpilot.ui.models_compact.gui_app.get_active_widget", return_value=page), \
+           mock.patch("openpilot.starpilot.ui.models_compact.gui_app.push_widget"), \
+           mock.patch("openpilot.starpilot.ui.models_compact.BigDialog"), mock.patch.object(compact, "_populate"):
+        compact._action(page, "active", "", "big")
+        self.assertNotIn("JetlinkModel", params.values)
+        compact._action(page, "active", jetson_id, "big")
+        self.assertEqual(params.values["JetlinkModel"]["sha256"], onnx)
+        compact._action(page, "preferences", jetson_id)
+        self.assertIn(jetson_id, manager.snapshot()["userFavorites"])
+      # Turning Jetlink off keeps Jetson rows visible in All catalog as inactive, without activation actions.
+      owner.configure({"mode": "off"})
+      off_view = manager.snapshot()
+      off_rows = model_list_rows(off_view, "", "all", "name", "big")
+      off_row = next(r for r in off_rows if r.key == f"model:{jetson_id}")
+      self.assertEqual(off_row.value, "Jetlink off")
+      self.assertFalse(any(label == "Use" for label, _ in off_row.actions))
+      all_page = cast(_ModelsPage, SimpleNamespace(profile="", sort_mode="name", model_id=jetson_id))
+      with mock.patch("openpilot.starpilot.ui.models_compact.GreyBigButton"), \
+           mock.patch("openpilot.starpilot.ui.models_compact.BigButton") as button:
+        compact._catalog(all_page, off_view)
+        lebowski_call = next(c for c in button.call_args_list if c.args[0] == "lebowski")
+        self.assertIn("jetlink off", lebowski_call.args[1])
+        button.reset_mock()
+        compact._details(all_page, off_view)
+        self.assertNotIn("set active big", [c.args[0] for c in button.call_args_list])
+
   def test_parked_and_protected_guards(self):
     self.assertFalse(model_action_allowed(self.data, "delete", self.big))
     self.assertTrue(model_action_allowed({**self.data, "activeBigModel": ""}, "delete", self.big))

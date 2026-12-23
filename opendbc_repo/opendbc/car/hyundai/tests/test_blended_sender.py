@@ -22,7 +22,7 @@ class PositiveQuery:
     return {self.address: b''}
 
 
-def selected_interface(hdaii, fca=False):
+def selected_interface(hdaii, fca=False, *, aol=False):
   fingerprint = gen_empty_fingerprint()
   if hdaii:
     fingerprint[2][0x50] = 16
@@ -31,6 +31,8 @@ def selected_interface(hdaii, fca=False):
   stock = CarInterface.get_params(CAR.HYUNDAI_PALISADE_2023, fingerprint, [], False, False, False)
   cp = candidate_from_stock(stock, alpha_requested=True, native_qualified=True)
   assert bool(cp.flags & HyundaiFlags.USE_FCA) == fca
+  if aol:
+    cp.alternativeExperience = 32
   ci = CarInterface(cp)
   for tick in range(16):
     feed(ci, tick)
@@ -54,6 +56,25 @@ def decode(ci, address, data, name):
 
 
 class TestBlendedSender(unittest.TestCase):
+  def test_hdai_alpha_stop_releases_only_steering_with_aol(self):
+    for aol in (False, True):
+      ci = selected_interface(False, fca=True, aol=aol)
+      command = structs.CarControl()
+      command.enabled = command.longActive = True
+      for frame in range(24):
+        feed(ci, 16 + frame)
+        command.latActive = frame < 2 or frame >= 22
+        _, messages = ci.apply(command.as_reader(), 1_160_000_000 + frame * 10_000_000)
+        packets = {addr: data for addr, data, _ in messages}
+        if frame % 2 == 0:
+          self.assertTrue({0x420, 0x421, 0x389, 0x38D} <= packets.keys())
+        if command.latActive:
+          self.assertTrue(packets[0x340][3] & 8)
+        elif not aol or frame == 2:
+          self.assertEqual(int.from_bytes(packets[0x340][2:4], 'little') & 0x1fff, 1024)
+        else:
+          self.assertFalse({0x340, 0x364, 0x485} & packets.keys())
+
   def test_whole_controller_order_cadence_crc_and_hda2_mirror(self):
     for hdaii, fca in ((False, False), (True, False), (True, True)):
       with self.subTest(hdaii=hdaii, fca=fca):

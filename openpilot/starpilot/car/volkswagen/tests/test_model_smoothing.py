@@ -34,6 +34,31 @@ def test_factory_mqb_popv2_has_the_same_matched_target_and_delay(gearbox, alpha,
   assert seconds(cp, load) == (.1 if gearbox == 'manual' else 0.)
 
 
+@pytest.mark.parametrize('gearbox,marked_word', (('manual', 0x59), ('automatic', 0x49), ('direct', 0x69)))
+@pytest.mark.parametrize('marked', (False, True))
+@pytest.mark.parametrize('offset', (0, 4))
+def test_gateway_long_configured_safety_params_preserve_gearbox_contract(gearbox, marked_word, marked, offset):
+  from opendbc.car.volkswagen.long_aol import configure_gateway_long
+  from openpilot.starpilot.aol.vehicle import policy_for
+
+  cp, load = setup(gearbox, alpha=True, offset=offset)
+  if marked:
+    policy = policy_for(cp)
+    assert policy.intent_supported
+    cp.alternativeExperience |= policy.alternative_experience_addition
+    cp.safetyConfigs[-1].safetyParam |= policy.safety_param_addition
+  configure_gateway_long(cp)
+  assert cp.safetyConfigs[-1].safetyParam == (marked_word if marked else 0x41)
+  assert seconds(cp, load) == (.1 if gearbox == 'manual' else 0.)
+
+
+@pytest.mark.parametrize('non_manual_word', (0x49, 0x69))
+def test_non_manual_gateway_long_words_are_rejected_even_on_manual_cp(non_manual_word):
+  cp, load = setup('manual', alpha=True)
+  cp.safetyConfigs[-1].safetyParam = non_manual_word
+  assert seconds(cp, load) == 0.
+
+
 @pytest.mark.parametrize('veto', ('model', 'artifact', 'variant', 'fallback', 'missing', 'brand', 'passive', 'dashcam',
                                   'notCar', 'pq', 'mlb', 'meb', 'controller', 'gain', 'native', 'multiple'))
 def test_other_configurations_and_unqualified_model_are_unchanged(veto):

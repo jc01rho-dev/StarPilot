@@ -17,6 +17,7 @@ SELFIE = "__starpilot_controller_action__:selfie"
 EXPERIMENTAL = "ExperimentalMode"
 SCREEN_OFF = "__starpilot_controller_action__:toggle_screen_off"
 END_NAVIGATION = "__starpilot_controller_action__:end_navigation"
+NAVIGATE_TO = "__starpilot_controller_action__:navigate_to:"
 TRAFFIC = "__starpilot_controller_action__:traffic_mode"
 SWITCHBACK = "__starpilot_controller_action__:switchback_mode"
 CYCLE_PERSONALITY = "__starpilot_controller_action__:cycle_driving_personality"
@@ -95,3 +96,45 @@ def end_navigation_action(owner, authorized):
 
   return FavoriteAction(END_NAVIGATION, action.label, available=True, reason="", token=revision,
                         invoke=end_navigation, section=action.section)
+
+
+def _fit_utf16(text: str, limit: int = 32) -> str:
+  units = 0
+  chars: list[str] = []
+  for char in text:
+    width = 2 if ord(char) > 0xFFFF else 1
+    if units + width > limit:
+      break
+    chars.append(char)
+    units += width
+  return "".join(chars).rstrip()
+
+
+def saved_navigation_actions(owner, authorized):
+  try:
+    settings = owner.read()
+  except (OSError, ValueError):
+    return {}
+  if not settings["favorites"]:
+    return {}
+  revision = settings["revision"]
+  available = bool(settings["enabled"] and settings["token"] and authorized())
+
+  def navigate(identity):
+    if not authorized():
+      return False
+    try:
+      owner.select_favorite(identity, revision, authorized)
+    except (OSError, ValueError):
+      return False
+    return True
+
+  actions = {}
+  for place in settings["favorites"]:
+    key = NAVIGATE_TO + place["id"]
+    name = ''.join(char if char.isprintable() else ' ' for char in place["name"]).strip()
+    prefix = place["label"].title() + ": " if "label" in place else ""
+    label = _fit_utf16(f"Go to {prefix}{name or 'Saved place'}")
+    actions[key] = FavoriteAction(key, label, available=available, token=revision,
+                                  invoke=lambda identity=place["id"]: navigate(identity), section="Navigation")
+  return actions

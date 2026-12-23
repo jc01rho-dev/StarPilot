@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { readFileSync } from "node:fs"
 import { SettingsSearchIndex, searchSettings, toolSearchEntries, ToggleSearch } from "../web/js/toggle-search.js"
-import { SETTINGS_SECTIONS } from "../web/js/settings.js"
+import { SettingsFeed, SETTINGS_SECTIONS } from "../web/js/settings.js"
 
 const response = (page, rows, title = page) => ({ ok: true, status: 200, json: async () => ({ page, title, rows }) })
 const catalogTools = JSON.parse(readFileSync(new URL("../web/data/catalog.json", import.meta.url), "utf8")).tools
@@ -13,8 +13,8 @@ test("global search reads every current settings section and nested page, then r
     if (["ui_layout", "favorites"].includes(page)) continue
     pages.set(page, response(page, [{ label: `Saved ${page} setting`, value: "Off", available: true }]))
   }
-  pages.set("conditional", response("conditional", [{ label: "CEM options", page: "conditional/cem" }], "Conditional modes"))
-  pages.set("conditional/cem", response("conditional/cem", [{ label: "Remember manual choice", reason: "Saved choice", unit: "drives" }], "CEM"))
+  pages.set("profiles", response("profiles", [{ label: "Custom settings", page: "profiles/custom" }], "Profiles"))
+  pages.set("profiles/custom", response("profiles/custom", [{ label: "Remember manual choice", reason: "Saved choice", unit: "drives" }], "Custom"))
   const requested = []
   let state
   const index = new SettingsSearchIndex({
@@ -32,18 +32,18 @@ test("global search reads every current settings section and nested page, then r
   assert.equal(state.status, "ready")
   assert.deepEqual(new Set(requested), new Set(pages.keys()))
   assert.deepEqual(searchSettings(state.entries, "manual choice").map(({ page, label, section }) => ({ page, label, section })),
-    [{ page: "conditional/cem", label: "Remember manual choice", section: "Longitudinal (Speed & Following)" }])
-  assert.equal(searchSettings(state.entries, "saved drives")[0].page, "conditional/cem")
+    [{ page: "profiles/custom", label: "Remember manual choice", section: "Longitudinal (Speed & Following)" }])
+  assert.equal(searchSettings(state.entries, "saved drives")[0].page, "profiles/custom")
   assert.equal(searchSettings(state.entries, "torque")[0].page, "torque")
   const opened = []
   ToggleSearch.methods.choose.call({ state: { query: "manual", open: true }, openPage: (hit) => opened.push(hit.page) },
     searchSettings(state.entries, "manual")[0])
-  assert.deepEqual(opened, ["conditional/cem"])
+  assert.deepEqual(opened, ["profiles/custom"])
   index.stop()
   assert.deepEqual(state.entries, [])
 })
 
-test("changing driving mode refreshes an open search and clears a closed search", (t) => {
+test("search clears on access loss and removes viewport listeners on unmount", (t) => {
   const listeners = new EventTarget()
   t.mock.method(listeners, "addEventListener")
   t.mock.method(listeners, "removeEventListener")
@@ -58,18 +58,81 @@ test("changing driving mode refreshes an open search and clears a closed search"
     t.after(() => original ? Object.defineProperty(globalThis, property, original) : delete globalThis[property])
   }
   const index = { stop: t.mock.fn(), load: t.mock.fn() }
-  const search = { state: { open: false }, onOutsidePointer() {}, index, settingsEnabled: true, showResults: true }
+  const search = { state: { open: true }, measure: t.mock.fn(), close: t.mock.fn(), onOutsidePointer() {}, index }
   ToggleSearch.mounted.call(search)
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  listeners.dispatchEvent(new Event("resize"))
+  assert.equal(search.measure.mock.callCount(), 1)
+  ToggleSearch.watch.settingsEnabled.call(search, false)
   assert.equal(index.stop.mock.callCount(), 1)
-  assert.equal(index.load.mock.callCount(), 1)
-  search.showResults = false
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  ToggleSearch.watch.enabled.call(search, false)
   assert.equal(index.stop.mock.callCount(), 2)
-  assert.equal(index.load.mock.callCount(), 1)
+  assert.equal(search.close.mock.callCount(), 1)
+  search.state.open = false
+  listeners.dispatchEvent(new Event("scroll"))
+  assert.equal(search.measure.mock.callCount(), 1)
   ToggleSearch.beforeUnmount.call(search)
-  listeners.dispatchEvent(new Event("galaxy-driving-mode-changed"))
+  search.state.open = true
+  listeners.dispatchEvent(new Event("resize"))
+  assert.equal(search.measure.mock.callCount(), 1)
   assert.equal(index.stop.mock.callCount(), 3)
+  assert.equal(index.load.mock.callCount(), 0)
+})
+
+for (const page of ["conditional", "conditional/cem"]) test(`saving ${page} refreshes the visible search index`, async (t) => {
+  const events = new EventTarget()
+  let search, feed
+  t.after(() => {
+    feed?.stop()
+    if (search) ToggleSearch.beforeUnmount.call(search)
+  })
+  for (const [property, value] of Object.entries({
+    window: events, document: events,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    dispatchEvent: events.dispatchEvent.bind(events),
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, property)
+    Object.defineProperty(globalThis, property, { configurable: true, value })
+    t.after(() => original ? Object.defineProperty(globalThis, property, original) : delete globalThis[property])
+  }
+  let saved = false
+  let onRefreshed
+  const refreshed = new Promise((resolve) => { onRefreshed = resolve })
+  const index = new SettingsSearchIndex({
+    fetcher: async (url) => {
+      const page = decodeURIComponent(url.split("/").at(-1))
+      return response(page, page === "conditional" ? [{ label: "mode-marker", value: saved ? "after" : "before" }] : [])
+    },
+    publish: (state) => { if (saved && state.status === "ready") onRefreshed() },
+  })
+  await index.load()
+  assert.equal(searchSettings(index.entries, "mode-marker before").length, 1)
+  search = { state: { open: true }, settingsEnabled: true, showResults: true, index, onOutsidePointer() {} }
+  ToggleSearch.mounted.call(search)
+  feed = new SettingsFeed({
+    publish: () => {}, later: () => 1, cancelTimer: () => {},
+    fetcher: async (url) => {
+      const reply = (body) => ({ ok: true, status: 200, json: async () => body })
+      if (url.endsWith("/preview")) return reply({ intent: "intent" })
+      if (url.endsWith("/confirm")) {
+        saved = true
+        return reply({ saved: true, page: { page, view: "after", rows: [] } })
+      }
+      return reply({ page, view: "before", rows: [] })
+    },
+  })
+  await feed.start(page)
+  await feed.preview(0, 1)
+  assert.equal(feed.pending?.intent, "intent")
+  await feed.confirm()
+  let timeout
+  try {
+    await Promise.race([refreshed, new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("search refresh timeout")), 2000) })])
+  } finally {
+    clearTimeout(timeout)
+  }
+  assert.equal(searchSettings(index.entries, "mode-marker before").length, 0)
+  assert.equal(searchSettings(index.entries, "mode-marker after").length, 1)
 })
 
 test("search revokes cached labels on unauthorized response and ignores late reads", async () => {

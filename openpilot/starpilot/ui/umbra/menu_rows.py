@@ -236,8 +236,10 @@ def model_progress_card(model, data):
       match = re.search(r'(\d{1,3})%', data.get('progress', ''))
       if match:
         percent = min(100, int(match[1]))
+  from openpilot.starpilot.ui.models_state import find_model
   model_id = detail.get('model') or data.get('modelToDownload')
-  name = next((m['label'] for m in data['models'] if m['value'] == model_id), 'Model')
+  found = find_model(data, model_id or '')
+  name = found.get('label', model_id) if found else 'Model'
   title = 'Downloading' if phase == 'downloading' else phase.capitalize()
   item = model._grey_card(title + (f' · {percent}%' if percent is not None else ''), name)
   item.model_card = True
@@ -258,6 +260,7 @@ def install_rows():
   # Replace the presentation factory in owned panels only. Action callbacks, validators,
   # confirmations, translations and widget state all stay with their existing owners.
   from openpilot.starpilot.ui import models_compact as model
+  from openpilot.starpilot.ui.models_state import all_models, find_model
 
   overview = model.ModelsCompact._overview
 
@@ -275,9 +278,9 @@ def install_rows():
       randomizer.umbra_binary = bool(data.get('randomizer'))
     summary = data['summary']
     for button, field in ((small, 'activeSmallModel'), (big, 'activeBigModel')):
-      selected = next((m['label'] for m in data['models'] if m['value'] == data.get(field)), None)
+      selected = find_model(data, data.get(field) or '')
       if selected:
-        button.set_value(selected)
+        button.set_value(selected.get('label', selected['value']))
     browse.trial_title = 'Model library'
     browse.set_text('Model library')
     browse.set_value(f"{summary['installed']} installed · {summary['total']} in catalog")
@@ -293,7 +296,7 @@ def install_rows():
   def detail_cards(self, page, data):
     cards = details(self, page, data)
     current = (data.get('downloadProgress') or {}).get('model') or data.get('modelToDownload')
-    selected = next((m for m in data['models'] if m['value'] == page.model_id), None)
+    selected = find_model(data, page.model_id)
     primary = next((c for c in cards if c.text in ('download model', 'set active small', 'set active big')), None)
     if selected:
       from .model_family import configure
@@ -317,7 +320,7 @@ def install_rows():
 
     def decorate(cards):
       by_name = {}
-      for entry in data['models']:
+      for entry in all_models(data):
         by_name.setdefault(model._display_text(entry.get('label', entry['value'])), entry)
       for button in cards:
         selected = by_name.get(getattr(button, 'trial_title', None))
@@ -330,7 +333,13 @@ def install_rows():
     query = getattr(page, 'search', '')
     filtered = data
     if query:
-      filtered = data | {'models': [m for m in data['models'] if query.casefold() in m['label'].casefold() or query.casefold() in m['value'].casefold()]}
+      needle = query.casefold()
+
+      def matches(entry):
+        return isinstance(entry, dict) and (needle in str(entry.get('label', '')).casefold() or needle in str(entry.get('value', '')).casefold())
+
+      filtered = data | {'models': [m for m in data['models'] if matches(m)],
+                         'jetsonModels': [m for m in data.get('jetsonModels', ()) if matches(m)]}
     header, sort, *choices = decorate(catalog(self, page, filtered))
     search = BigButton('Find model', query or 'All models')
 

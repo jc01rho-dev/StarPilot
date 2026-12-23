@@ -271,7 +271,6 @@ class StandstillStoppedLead(RollingStoppedLead):
     self.handover_ns = now_ns
     if not 0. < dt <= .15:
       self.handover = None
-      self.handover_yielded = False
     present = [lead for lead in leads if lead.present]
     lead = min(present, key=lambda candidate: float(candidate.dRel)) if present else None
     banded = speed <= HANDOVER_SPEED
@@ -279,7 +278,6 @@ class StandstillStoppedLead(RollingStoppedLead):
     if (lead is None or not self.stopped(lead) or float(lead.dRel) > APPROACH_MAX_GAP or
         speed <= FINISH_EXIT_SPEED or speed > APPROACH_SPEED or target >= 0.):
       self.handover = None
-      self.handover_yielded = False
       return None
     if emergency:
       if self.handover is not None:
