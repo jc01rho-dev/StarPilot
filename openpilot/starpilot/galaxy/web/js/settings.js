@@ -59,6 +59,22 @@ const SECTION_LINKS = {
 }
 
 const activeSettings = new Set()
+const settingsPages = new Map()
+let prefetchFeed = null
+export function clearSettingsPages() {
+  prefetchFeed?.stop()
+  prefetchFeed = null
+  settingsPages.clear()
+}
+export function prefetchSettingsPages(unauthorized = () => {}) {
+  if (prefetchFeed || settingsPages.has("hub")) return
+  const feed = new SettingsFeed({ publish: () => {}, unauthorized, cache: settingsPages })
+  prefetchFeed = feed
+  feed.start("hub").finally(() => {
+    feed.stop()
+    if (prefetchFeed === feed) prefetchFeed = null
+  })
+}
 const settingsPreference = reactive({ mode: "simple", saving: false, revision: 0 })
 
 // The Alpha Longitudinal switch is an Advanced setting. The lock explanation can be opened from any page (the
@@ -85,7 +101,7 @@ export async function showAdvancedSettings() {
   return settingsPreference.mode === "advanced"
 }
 
-export const settingsBusy = state => ["updating", "saving"].includes(state.status) || !!state.pending || !!state.reviewing
+export const settingsBusy = state => ["updating", "saving", "refreshing"].includes(state.status) || !!state.pending || !!state.reviewing
 
 export function sentryMonitorStatus(data, error = "") {
   const subtitle = typeof data?.subtitle === "string" ? data.subtitle : ""
@@ -97,10 +113,12 @@ export function sentryMonitorStatus(data, error = "") {
   return { label: "Disarmed", tone: "disarmed", detail: subtitle }
 }
 
+const refreshDelay = page => page === "hub" ? 10000 : page === "sentry" ? 1500 : globalThis.__galaxyBluetooth ? 15000 : 5000
+
 export class SettingsFeed {
   constructor({ publish, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
-    later = (fn, ms) => setTimeout(fn, ms), cancelTimer = (id) => clearTimeout(id) }) {
-    Object.assign(this, { publish, unauthorized, fetcher, later, cancelTimer })
+    later = (fn, ms) => setTimeout(fn, ms), cancelTimer = (id) => clearTimeout(id), cache = null }) {
+    Object.assign(this, { publish, unauthorized, fetcher, later, cancelTimer, cache })
     this.active = false
     this.generation = 0
     this.request = null
@@ -110,12 +128,18 @@ export class SettingsFeed {
     this.saving = false
     this.page = "hub"
     this.data = null
+    this.served = null
     this.pending = null
     this.error = ""
+    this.visibility = () => {
+      if (!globalThis.document?.hidden && this.active && this.page !== "browser_preferences" && !this.pending && !this.request && !this.saving)
+        this.load(this.page, { keepData: true, quiet: true })
+    }
   }
 
   stop() {
     activeSettings.delete(this)
+    globalThis.document?.removeEventListener?.("visibilitychange", this.visibility)
     this.active = false
     this.generation++
     this.request?.abort()
@@ -134,6 +158,7 @@ export class SettingsFeed {
     this.stop()
     this.active = true
     activeSettings.add(this)
+    globalThis.document?.addEventListener?.("visibilitychange", this.visibility)
     this.page = page
     return this.load(page)
   }
@@ -169,6 +194,7 @@ export class SettingsFeed {
       const accessCode = response.status === 503 ? (await abortable(request.signal, () => response.clone().json().catch(() => null)))?.code : null
       if (!this.active || generation !== this.generation || request.signal.aborted) return null
       if (response.status === 401 || ["access_unavailable", "setup_required"].includes(accessCode)) {
+        this.cache?.clear()
         this.stop()
         this.unauthorized()
         return null
@@ -187,7 +213,7 @@ export class SettingsFeed {
       if (this.active && generation === this.generation && !request.signal.aborted) {
         this.pending = null
         this.expireMonitorStatus()
-        if (error?.stale) this.data = null
+        if (error?.stale) { this.data = null; this.cache?.delete(this.page) }
         this.publish({
           status: this.data ? "ready" : "unavailable", data: this.data, pending: null,
           error: this.error = connectionError(error)
@@ -214,9 +240,10 @@ export class SettingsFeed {
     const generation = this.generation
     this.pollTimer = this.later(() => {
       this.pollTimer = null
-      if (this.active && this.generation === generation && !this.pending && !this.request && !this.saving)
-        this.load(this.page, { keepData: true, quiet: true })
-    }, this.error ? 3000 : this.page === "hub" ? 10000 : 1500)
+      if (!this.active || this.generation !== generation || this.pending || this.request || this.saving) return
+      if (globalThis.document?.hidden) this.scheduleParkedRefresh()
+      else this.load(this.page, { keepData: true, quiet: true })
+    }, this.error ? 3000 : refreshDelay(this.page))
   }
 
   async load(page = this.page, { keepData = page === this.page && this.data !== null, quiet = keepData } = {}) {
@@ -226,27 +253,32 @@ export class SettingsFeed {
       this.stop()
       this.active = true
       activeSettings.add(this)
+      globalThis.document?.addEventListener?.("visibilitychange", this.visibility)
       this.page = page
-      const revision = settingsPreference.revision
-      const saved = await this.run(signal => this.fetcher('./api/settings/mode', { credentials: 'same-origin', cache: 'no-store', signal }))
-      if (!saved || !this.active) return
-      if (revision === settingsPreference.revision && !settingsPreference.saving && ['simple', 'advanced'].includes(saved.mode)) settingsPreference.mode = saved.mode
-      this.data = { page, title: "Browser preferences", rows: [], settingsMode: saved.mode }
+      this.data = { page, title: "Browser preferences", rows: [], settingsMode: settingsPreference.mode }
       this.publish({ status: "ready", data: this.data, pending: null, error: "" })
+      const revision = settingsPreference.revision
+      const saved = await this.run(signal => this.fetcher('./api/settings/mode', { credentials: 'same-origin', cache: 'no-store', signal }), { background: true })
+      if (saved && this.active && this.page === page && revision === settingsPreference.revision && !settingsPreference.saving && ['simple', 'advanced'].includes(saved.mode)) settingsPreference.mode = saved.mode
       return
     }
     this.page = page
     this.pending = null
-    if (!keepData) this.data = null
-    if (!quiet) this.publish({ status: keepData ? "saving" : this.error ? "unavailable" : "loading", data: this.data, pending: null, error: this.error })
+    const cached = !keepData && this.cache?.get(page)
+    if (cached) this.data = cached
+    else if (!keepData) this.data = null
+    if (!quiet) this.publish({ status: cached ? "refreshing" : keepData ? "saving" : this.error ? "unavailable" : "loading", data: this.data, pending: null, error: this.error })
     const preferenceRevision = settingsPreference.revision
-    const operation = this.run((signal) => this.fetcher(`./api/settings/pages/${encodeURIComponent(page)}`,
+    const held = keepData && this.data === this.served && this.data?.page === page && this.data.view ? this.data : null
+    const operation = this.run((signal) => this.fetcher(`./api/settings/pages/${encodeURIComponent(page)}${held ? `?view=${encodeURIComponent(held.view)}` : ""}`,
       { credentials: "same-origin", cache: "no-store", signal }), { background: quiet })
     const attempt = this.generation
-    const data = await operation
+    const reply = await operation
+    const data = reply?.unchanged === true ? (reply.view === held?.view && this.data === held ? held : null) : reply
     if (data && this.active && this.generation === attempt && this.page === page) {
       if (preferenceRevision === settingsPreference.revision && !settingsPreference.saving && ['simple', 'advanced'].includes(data.settingsMode)) settingsPreference.mode = data.settingsMode
-      this.data = data
+      this.data = this.served = data
+      this.cache?.set(page, data)
       this.error = ""
       this.publish({ status: "ready", data, pending: null, error: "" })
     }
@@ -304,6 +336,7 @@ export class SettingsFeed {
     const attempt = this.generation
     const result = await operation
     if (result?.saved === true) {
+      this.cache?.clear()
       refreshRestartNeeds()
       if (page === "localization") globalThis.dispatchEvent?.(new Event("galaxy-language-changed"))
       if (page === "conditional" || page.startsWith("conditional/")) globalThis.dispatchEvent?.(new Event("galaxy-driving-mode-changed"))
@@ -313,7 +346,8 @@ export class SettingsFeed {
     }
     if (this.active && this.generation === attempt) {
       if (result?.saved === true && result.page?.page === page && result.page?.view) {
-        this.data = result.page
+        this.data = this.served = result.page
+        this.cache?.set(page, result.page)
         this.error = ""
         this.publish({ status: "ready", data: this.data, pending: null, error: "" })
         this.scheduleParkedRefresh()
@@ -353,9 +387,9 @@ export const SettingsPage = {
     const navigation = route.view
     const navigationKey = `${props.initialPage}:${props.initialSection || ""}`
     const saved = navigation.settings?.key === navigationKey ? navigation.settings : null
-    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", section: props.initialSection || "lateral", layoutOpen: false, layoutPanel: "widgets", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: [], jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
+    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", showLoading: false, section: props.initialSection || "lateral", layoutOpen: false, layoutPanel: "widgets", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: [], jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
     if (saved) Object.assign(state, { section: saved.section, parents: saved.parents.slice() })
-    const feed = new SettingsFeed({ publish: (update) => Object.assign(state, update), unauthorized: props.unauthorized })
+    const feed = new SettingsFeed({ publish: (update) => Object.assign(state, update), unauthorized: props.unauthorized, cache: settingsPages })
     return { state, feed, sections: SETTINGS_SECTIONS, navigation, navigationKey, restoredPage: saved?.page }
   },
   computed: {
@@ -455,6 +489,9 @@ export const SettingsPage = {
     "state.settingsPreference.saving"(saving) { if (!saving) this.ensureVisibleSelection() },
     "state.pending"() { this.flushSoundChoices() },
     "state.status"(status, previous) {
+      clearTimeout(this.loadingTimer)
+      this.state.showLoading = false
+      if (status === "loading") this.loadingTimer = setTimeout(() => { this.state.showLoading = true }, 250)
       if (previous === "saving" && status === "ready") this.state.soundChoicesDirty = false
       else this.flushSoundChoices()
     },
@@ -466,6 +503,7 @@ export const SettingsPage = {
     if (this.feed.active && this.navigation.scroll) window.scrollTo(this.navigation.scroll.x, this.navigation.scroll.y)
   },
   beforeUnmount() {
+    clearTimeout(this.loadingTimer)
     closeAlphaWhy(false)
     const { data, section, parents } = this.state
     this.navigation.settings = {
@@ -618,7 +656,7 @@ export const SettingsPage = {
       <GxState v-if="mode !== 'local'">Local settings are unavailable in preview.</GxState>
       <template v-else>
         <GxNotice v-if="state.data && state.data.vehicleIdentified === false" tone="info">Vehicle not identified yet. <template v-if="vehicleSection">You can choose a vehicle manually below while offroad.</template><template v-else>Turn on the car and wait for fingerprinting; vehicle-specific settings will then appear here.</template></GxNotice>
-        <GxState v-if="state.status === 'loading'" loading>Reading your device’s saved preferences…</GxState>
+        <GxState v-if="state.status === 'loading' && state.showLoading" loading>Reading your device’s saved preferences…</GxState>
         <GxNotice tone="danger" v-else-if="state.status === 'unavailable' && !state.error">The device could not read these preferences. Reconnecting automatically…</GxNotice>
         <GxNotice tone="danger" v-if="state.error || state.modeError">{{ state.error || state.modeError }}
           </GxNotice>

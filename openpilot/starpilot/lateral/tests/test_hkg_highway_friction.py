@@ -332,3 +332,21 @@ def test_tucson_stock_camera_damps_back_and_forth_corrections_on_steady_roads():
       policy.tucson_output_active = False
       assert policy.friction_context(setpoint, 0., 0., speed) == (settled[0], baseline)
       policy.tucson_output_active = True
+
+
+def test_tucson_stock_camera_small_output_taper():
+  flags = int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC)
+  for alpha in (False, True):
+    _, controller = controller_for(CAR.HYUNDAI_TUCSON_4TH_GEN, ControllerMode.STARPILOT, flags=flags,
+                                   openpilotLongitudinalControl=alpha, pcmCruise=not alpha)
+    policy = controller.starpilot_extension.policy
+    for direction in (-1., 1.):
+      for speed, demand, request, scale in ((24., .5, .10, .82), (12., .5, .10, 1.), (33., .5, .10, 1.),
+                                            (24., 1.8, .10, 1.), (24., .5, .50, 1.)):
+        policy.future_lateral_accel = direction * demand
+        policy.tucson_output_active = False
+        args = (direction * request, direction * demand, 0., direction * demand, speed)
+        base = policy.output_context(*args)
+        policy.tucson_output.initialized = False
+        policy.tucson_output_active = True
+        assert math.isclose(policy.output_context(*args), base * (1. if alpha else scale))

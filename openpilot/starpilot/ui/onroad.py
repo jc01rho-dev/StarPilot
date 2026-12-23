@@ -68,9 +68,10 @@ def _load_fade(path: Path) -> rl.Texture:
 
 
 def driving_mode_description(state: OnroadState) -> str:
+  lateral = state.lateral_active and state.aol_latched is not False
   if state.longitudinal_overridden:
     return "ACC - Override"
-  if state.lateral_active and state.switchback_mode:
+  if lateral and state.switchback_mode:
     return "Switchback Mode"
   if state.longitudinal_active:
     if state.e2e_slowdown is not None or stop_active(state) or active_curve_curvature(state) is not None:
@@ -83,8 +84,8 @@ def driving_mode_description(state: OnroadState) -> str:
     if (mode.effective_experimental if mode is not None else
         state.experimental_enabled and state.conditional_configured in (None, ModeChoice.STOCK)):
       return "ACC - End to End"
-    return "Cruising" if state.lateral_active else "Speed Control Only"
-  if state.lateral_active:
+    return "Cruising" if lateral else "Speed Control Only"
+  if lateral:
     return "Always On Lateral"
   if state.aol_latched and state.aol_armed_at_stop:
     return "AOL Armed"

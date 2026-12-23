@@ -6,7 +6,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.models.runtime import ModelStatusSource
 from openpilot.starpilot.models.status import project_status
 from openpilot.starpilot.ui.feature_settings_state import FeatureUiAction, feature_page_rows, feature_scroll
-from openpilot.starpilot.ui.models_state import model_needs_gpu, model_toolbar, model_page, model_request, model_row_intent
+from openpilot.starpilot.ui.models_state import find_model, model_needs_gpu, model_toolbar, model_page, model_request, model_row_intent
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.settings_state import Destination
 from openpilot.starpilot.ui.shell import ShellMode
@@ -181,7 +181,7 @@ class ModelSettingsRuntime:
     from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
     self._model_download_retry = None
     data = self.model_manager_snapshot(fresh=True)
-    model = next((m for m in data.get("models", ()) if m.get("value") == model_id), None)
+    model = find_model(data, model_id)
     needs_gpu = model_needs_gpu(data, action, model)
     request = model_request(data, action, model_id, profile, allow_gpu=needs_gpu and confirmed and not small_only)
     if request is None:

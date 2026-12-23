@@ -634,6 +634,40 @@ class ForceStopRuntimeTests(ForceStopRuntimeFixture):
         now = sm.stamp + (150_000_001 if defect == 'stale' else 1_000_000)
         self.assertEqual(dashboard_stop_sign(sm, now_ns=now, drive_id=DRIVE), expected)
 
+  def test_empty_and_malformed_launch_paths_preserve_standstill_hold_past_timeout(self):
+    from openpilot.cereal import messaging
+    for defect in ('empty', 'nan'):
+      with self.subTest(defect=defect):
+        self.owner = EnhancedStopRuntime(self.params)
+        planner = LongitudinalPlanner(self.cp)
+        self.prime()
+        for tick in range(40, 100):
+          sm = Frame(tick, stopped=True)
+          event = messaging.new_message('modelV2', valid=True)
+          event.modelV2 = sm['modelV2']
+          event.modelV2.action.shouldStop = False
+          event.modelV2.position.x = [] if defect == 'empty' else [float('nan')] * 33
+          sm['modelV2'] = messaging.log_from_bytes(event.to_bytes()).modelV2
+          sm.all_checks = lambda _: True
+          planner.update(sm, now_ns=sm.stamp + 1_000_000, drive_id=DRIVE,
+                         force_stop_provider=lambda follow, source=sm: self.sample(source, follow_seconds=follow))
+          self.assertTrue(planner.force_stop_plan.should_stop)
+          self.assertTrue(planner.force_stop_plan.manual_hold)
+          self.assertTrue(planner.output_should_stop)
+        now = BASE + 100 * 50_000_000 + 1_000_000
+        for item in (button_event(497), button_event(498, [('resumeCruise', True)]),
+                     button_event(499, [('resumeCruise', False)])):
+          self.owner.resume.observe(item, now_ns=now, drive_id=DRIVE)
+        sm = Frame(100, stopped=True)
+        event = messaging.new_message('modelV2', valid=True)
+        event.modelV2 = sm['modelV2']
+        event.modelV2.action.shouldStop = False
+        event.modelV2.position.x = [] if defect == 'empty' else [float('nan')] * 33
+        sm['modelV2'] = messaging.log_from_bytes(event.to_bytes()).modelV2
+        released = self.sample(sm)
+        self.assertFalse(released.should_stop)
+        self.assertFalse(released.manual_hold)
+
 
 if __name__ == '__main__':
   unittest.main()
