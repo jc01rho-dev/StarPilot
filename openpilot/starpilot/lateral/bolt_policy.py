@@ -34,8 +34,9 @@ from openpilot.starpilot.lateral.torque_shaping import (
   center_chatter_friction_jerk_deadzone,
 )
 
-# Below ~31 km/h the low-speed factor multiplied the 2018-21 Bolt's lateral-accel error about 8x. That drove both the
-# P term and the friction input, so the wheel chattered around center. Keep only part of it there; stock above ~40 km/h.
+# Below ~31 km/h the low-speed factor multiplied the 2018-21 Bolt's lateral-accel error about 8x. In a 2019 Bolt EV
+# log that gain drove both the P term and the friction input and the wheel chattered around center. Keep only part of
+# it there; stock above ~40 km/h. The integrator accumulates the same reduced error, as it does in the stock path.
 LOW_SPEED_TAME_BP = [8.5, 11.0]  # m/s
 LOW_SPEED_P_SCALE = 0.5
 LOW_SPEED_FRICTION_SCALE = 0.25
