@@ -34,6 +34,14 @@ from openpilot.starpilot.lateral.torque_shaping import (
   center_chatter_friction_jerk_deadzone,
 )
 
+# Below ~31 km/h the low-speed factor multiplied the 2018-21 Bolt's lateral-accel error about 8x. That drove both the
+# P term and the friction input, so the wheel chattered around center. Keep only part of it there; stock above ~40 km/h.
+LOW_SPEED_TAME_BP = [8.5, 11.0]  # m/s
+LOW_SPEED_P_SCALE = 0.5
+LOW_SPEED_FRICTION_SCALE = 0.25
+LOW_SPEED_TAME_GENERATIONS = (2018,)
+
+
 BOLT_GENERATIONS = {
   CAR.CHEVROLET_BOLT_CC_2017: 2017,
   CAR.CHEVROLET_BOLT_CC_2018_2021: 2018,
@@ -138,11 +146,18 @@ class BoltTorquePolicy:
     self.previous_measurement = measurement
     lsf = (np.interp(cs.vEgo, LOW_SPEED_X, LOW_SPEED_Y) / max(cs.vEgo, MIN_SPEED)) ** 2
     kp = np.interp(cs.vEgo, parent.pid._k_p[0], parent.pid._k_p[1])
-    error = (setpoint - measurement) * (1 + lsf / max(kp, 1e-3))
+    raw_error = setpoint - measurement
+    p_lsf, friction_lsf = lsf, lsf
+    if self.generation in LOW_SPEED_TAME_GENERATIONS:
+      p_lsf = lsf * float(np.interp(cs.vEgo, LOW_SPEED_TAME_BP, [LOW_SPEED_P_SCALE, 1.0]))
+      friction_lsf = lsf * float(np.interp(cs.vEgo, LOW_SPEED_TAME_BP, [LOW_SPEED_FRICTION_SCALE, 1.0]))
+    error = raw_error * (1 + p_lsf / max(kp, 1e-3))
+    friction_error = raw_error * (1 + friction_lsf / max(kp, 1e-3))
     if self.generation == 2018:
       # Limit feedback gain where right-curve corrections can overshoot and reverse.
       right_curve = np.interp(cs.vEgo, [14.0, 17.0], [0.0, 1.0]) * np.interp(setpoint, [0.4, 0.8], [0.0, 1.0])
       error *= 1.0 - 0.15 * right_curve
+      friction_error *= 1.0 - 0.15 * right_curve
     gravity_adjusted = future - roll
     ff = gravity_adjusted - parent.torque_params.latAccelOffset * fade
     ff *= np.interp(ff, [-0.05, 0.0, 0.05], [self.ff_negative, 1.0, self.ff_positive])
@@ -165,7 +180,7 @@ class BoltTorquePolicy:
     friction_jerk = math.copysign(max(abs(jerk) - jerk_deadzone, 0.0), jerk)
     ff, threshold = auto_stages.apply_stages(parent, cs, setpoint, jerk, ff, threshold,
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
-    selected_friction = friction_scale * get_friction(error + JERK_GAIN * friction_jerk, deadzone, threshold, parent.torque_params)
+    selected_friction = friction_scale * get_friction(friction_error + JERK_GAIN * friction_jerk, deadzone, threshold, parent.torque_params)
     ff += auto_stages.apply_selected_friction(parent, cs, setpoint, float(selected_friction),
       active=active, limited=safety_limited or curvature_limited, curvature_limited=curvature_limited)
     if abs(gravity_adjusted) < 0.15:
