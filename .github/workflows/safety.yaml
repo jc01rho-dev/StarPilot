@@ -30,3 +30,4 @@ jobs:
         name: safety-${{ matrix.gate }}
         path: ci-results/safety-${{ matrix.gate }}/
         if-no-files-found: error
+        retention-days: 7

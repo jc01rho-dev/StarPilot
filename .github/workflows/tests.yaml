@@ -264,6 +264,7 @@ jobs:
           gm-discovery-results.xml
           ci-results/host-test-diagnostics/
         if-no-files-found: error
+        retention-days: 7
 
   custom_pytest:
     name: custom pytest (${{ matrix.shard }})
@@ -321,6 +322,7 @@ jobs:
         name: custom-pytest-${{ matrix.shard }}
         path: ci-results/custom-pytest-${{ matrix.shard }}/
         if-no-files-found: error
+        retention-days: 7
 
   custom_pytest_complete:
     name: complete custom pytest catalog
@@ -344,6 +346,7 @@ jobs:
         name: custom-pytest-complete
         path: ci-results/custom-pytest-complete.json
         if-no-files-found: error
+        retention-days: 7
 
   aol_lifecycles:
     name: AOL lifecycles (${{ matrix.shard }})
@@ -374,6 +377,7 @@ jobs:
         name: aol-lifecycle-${{ matrix.shard }}
         path: ci-results/aol-lifecycle-${{ matrix.shard }}/
         if-no-files-found: error
+        retention-days: 7
 
   aol_lifecycle_complete:
     name: complete AOL lifecycle catalog
@@ -397,6 +401,7 @@ jobs:
         name: aol-lifecycle-complete
         path: ci-results/aol-lifecycle-complete.json
         if-no-files-found: error
+        retention-days: 7
 
   map_provider:
     name: map provider
@@ -421,6 +426,7 @@ jobs:
         name: map-provider
         path: ci-results/map-provider/
         if-no-files-found: error
+        retention-days: 7
 
   vehicle_contracts:
     name: vehicle contracts (${{ matrix.suite }})
@@ -456,6 +462,7 @@ jobs:
         name: vehicle-contracts-${{ matrix.suite }}
         path: ci-results/${{ matrix.suite }}/
         if-no-files-found: error
+        retention-days: 7
 
   safety_release_contracts:
     name: RELEASE vehicle contracts (${{ matrix.shard }})
@@ -486,6 +493,7 @@ jobs:
         name: safety-release-${{ matrix.shard }}
         path: ci-results/safety-release-${{ matrix.shard }}/
         if-no-files-found: error
+        retention-days: 7
 
   safety_release_complete:
     name: complete RELEASE vehicle catalog
@@ -509,6 +517,7 @@ jobs:
         name: safety-release-complete
         path: ci-results/safety-release-complete.json
         if-no-files-found: error
+        retention-days: 7
 
   recorded_vehicles:
     name: recorded vehicles (${{ matrix.variant }})
@@ -541,6 +550,7 @@ jobs:
         name: recorded-vehicles-${{ matrix.variant }}
         path: ci-results/recorded-${{ matrix.variant }}/
         if-no-files-found: error
+        retention-days: 7
 
   panda_build_variants:
     name: Panda compile (${{ matrix.variant }})
@@ -576,6 +586,7 @@ jobs:
         name: panda-compile-${{ matrix.variant }}
         path: ci-results/firmware/
         if-no-files-found: error
+        retention-days: 7
 
   process_replay:
     name: process replay
@@ -604,6 +615,7 @@ jobs:
         name: process-replay-coverage
         path: openpilot/selfdrive/test/process_replay/coverage.json
         if-no-files-found: error
+        retention-days: 7
     - name: Print diff report
       if: ${{ always() && hashFiles('openpilot/selfdrive/test/process_replay/diff_report.txt') != '' }}
       run: cat openpilot/selfdrive/test/process_replay/diff_report.txt
@@ -613,6 +625,7 @@ jobs:
       with:
         name: process_replay_diff.txt
         path: openpilot/selfdrive/test/process_replay/diff.txt
+        retention-days: 7
     - name: Save complete replay outputs for review
       uses: actions/upload-artifact@v7
       if: always()
@@ -622,6 +635,7 @@ jobs:
           openpilot/selfdrive/test/process_replay/fakedata/*.zst
           openpilot/selfdrive/test/process_replay/coverage.json
         if-no-files-found: error
+        retention-days: 7
     - name: Upload diff report
       uses: actions/upload-artifact@v7
       if: always() && github.event_name == 'pull_request'
@@ -629,6 +643,7 @@ jobs:
       with:
         name: diff_report_${{ github.event.number }}
         path: openpilot/selfdrive/test/process_replay/diff_report.txt
+        retention-days: 7
     - name: Checkout ci-artifacts
       if: github.repository == 'commaai/openpilot' && github.ref == 'refs/heads/master'
       uses: actions/checkout@v7
@@ -680,3 +695,4 @@ jobs:
         with:
           name: ui-report-${{ inputs.run_number || '1' }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'master' || github.event.number }}
           path: openpilot/selfdrive/ui/tests/diff/report
+          retention-days: 7

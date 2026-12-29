@@ -118,3 +118,4 @@ jobs:
             ci-results/flm-offroad.json
             ci-results/flm-producer.xml
           if-no-files-found: warn
+          retention-days: 7
